@@ -20,6 +20,7 @@ import { Label } from "@/components/ui/label";
 import { useCorrelationAnalysis } from "@/hooks/useCorrelationAnalysis";
 import { useAdvancedRiskManager } from "@/hooks/useAdvancedRiskManager";
 import { getUserId, getUserIdOrNull } from "@/lib/anonymousUser";
+import { calculateTradePnl } from "@/lib/tradePnl";
 import { AntiLossMonitor } from "./AntiLossMonitor";
 import { useDataDrivenStrategy } from "@/hooks/useDataDrivenStrategy";
 import { useArmedOrders } from "@/hooks/useArmedOrders";
@@ -436,16 +437,12 @@ export const MultiAssetTrader = () => {
           const entryPrice = parseFloat(String(pos.entry_price));
           const exitPrice = parseFloat(String(pos.exit_price));
           const qty = parseFloat(String(pos.qty));
-          const leverage = pos.leverage || 1;
-          
-          if (pos.side === 'Buy') {
-            // Long: lucro quando preço sobe
-            realizedPnl = (exitPrice - entryPrice) * qty;
-          } else {
-            // Short: lucro quando preço desce
-            realizedPnl = (entryPrice - exitPrice) * qty;
-          }
-          
+
+          // Mesma convenção do demo: alavancagem define a margem, não o PnL.
+          realizedPnl = calculateTradePnl(
+            pos.side === 'Sell' ? 'Sell' : 'Buy', entryPrice, exitPrice, qty,
+          );
+
           closeReason = 'CALCULATED';
           console.log(`📐 PnL calculado para ${pos.symbol}: entry=${entryPrice}, exit=${exitPrice}, qty=${qty}, pnl=${realizedPnl.toFixed(4)}`);
         }
@@ -1516,16 +1513,17 @@ export const MultiAssetTrader = () => {
             }
           }
 
-          // 🔒 v25: R:R mínimo 2.5:1 — rejeitar trades que não atendem
+          // 🔒 R:R mínimo centralizado — rejeitar trades que não atendem
           {
             const finalSL = parseFloat(stopLoss);
             const finalTP = parseFloat(takeProfit);
             const slDist = Math.abs(currentPrice - finalSL);
             const tpDist = Math.abs(finalTP - currentPrice);
             const actualRR = slDist > 0 ? tpDist / slDist : 0;
+            const minRR = ROBOT_RISK.minRiskReward;
             console.log(`✅ ${symbol}: R:R ${actualRR.toFixed(2)}:1 | SL: ${(sltp.stopLossPct * 100).toFixed(2)}% | TP: ${(sltp.takeProfitPct * 100).toFixed(2)}%`);
-            if (actualRR < 1.7) {
-              console.log(`⛔ ${symbol}: R:R ${actualRR.toFixed(2)} < 1.7 — trade rejeitado`);
+            if (actualRR < minRR) {
+              console.log(`⛔ ${symbol}: R:R ${actualRR.toFixed(2)} < ${minRR} — trade rejeitado`);
               continue;
             }
           }

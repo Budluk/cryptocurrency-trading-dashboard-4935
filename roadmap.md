@@ -75,3 +75,13 @@
 - [ ] Créditos na OpenAI/Lovable para reduzir a dependência do free tier do Groq
 - [ ] `B3_WEBHOOK_SECRET` no GitHub Actions é opcional: sem ele o `Daily Smoke` pula apenas o teste com assinatura válida
 - [ ] `ai_status` exige o JWT da própria função (`verify_jwt = true`); chamada pública não foi habilitada
+
+## Lote operacional (entradas, saídas, lucro, ordens e paper)
+- [x] PnL absoluto unificado em `src/lib/tradePnl.ts`: alavancagem define margem, não multiplica lucro; demo e fallback real usam a mesma regra
+- [x] Trailing stop no demo: ativa após 0,5% a favor, deixa 0,2% de distância, nunca afrouxa e é persistido antes de decidir a saída
+- [x] R:R mínimo das entradas lido de `ROBOT_RISK.minRiskReward` (1,7), sem número mágico no ciclo
+- [x] Rota nativa `place_order` da Bybit agora recebe `__risk_state`, então o `checkRiskBudget` server-side não é contornado
+- [x] Webhook TradingView em paper por padrão: sem `TRADINGVIEW_ENABLE_LIVE=true`, responde `orderMode:"paper"` e não envia ordem
+- [x] Migration `20261128140000_demo_ledger_versioning.sql`: `demo_trades` com RLS por usuário e trigger de crédito criado somente se não houver outro trigger
+- [ ] Aplicar a migration e validar RLS com `supabase/tests/selected_read_permissions.sql` (ação real no banco, exige autorização explícita)
+- [ ] Publicar lote: commit + push + CI + deploy das funções alteradas + release (mediante confirmação explícita)

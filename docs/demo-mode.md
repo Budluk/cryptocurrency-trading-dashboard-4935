@@ -25,15 +25,18 @@ página, o robô volta em demo — nunca em "conta real" por acidente.
 | Preço | API pública de tickers da Bybit (sem chave, sem assinatura) |
 | Abertura | `openDemoPosition`: margem = preço × quantidade ÷ alavancagem, debitada do saldo |
 | Posição | `demo_positions` com `status='open'`, stop, take profit e alavancagem local |
-| Saída | `updateDemoPositions` a cada 10 s cruza SL/TP; stop tem precedência |
+| Saída | `updateDemoPositions` a cada 10 s cruza SL/TP; stop tem precedência. Após 0,5 % a favor, o stop é tracionado para 0,2 % do preço e nunca é afrouxado |
 | Fechamento | `demo_positions` marcada como `closed` com `close_reason` e `closed_at` |
-| Resultado | margem devolvida na conta, PnL creditado pelo trigger de `demo_trades`; trade gravado em `demo_trades` |
-| Persistência | abertura/fechamento serializados; a linha usa o mesmo `id` da posição da UI, o update exige ao menos uma linha afetada e a UI só muda depois que conta e posição são gravadas |
+| Resultado | margem devolvida na conta, PnL creditado pelo trigger de `demo_trades`; trade gravado em `demo_trades`. O PnL absoluto é `(saída − entrada) × quantidade` — a alavancagem define a margem, não multiplica o lucro |
+| Persistência | abertura/fechamento serializados; a linha usa o mesmo `id` da posição da UI, o update exige ao menos uma linha afetada, o stop trailing é gravado antes de ser usado e a UI só muda depois que conta e posição são gravadas |
 | Auditoria | log no console com `mode=DEMO`; nenhuma escrita em `agent_*` |
 | Gráfico | barras de PnL aberto por ativo, comparando Demo (paper) e Real, sem nova chamada à exchange |
 
-Não foi criada nenhuma tabela ou migration: o demo usa `demo_accounts`,
-`demo_positions` e `demo_trades`, que já existem.
+As tabelas `demo_accounts`, `demo_positions` e `demo_trades` já existiam. A
+migration `20261128140000_demo_ledger_versioning.sql` agora versiona o `CREATE
+TABLE IF NOT EXISTS`, a RLS por usuário de `demo_trades` e o trigger de crédito
+de PnL — ele só é criado se não houver outro trigger de usuário na tabela, para
+não duplicar o crédito em produção.
 
 ## Isolamento de ordens reais
 
@@ -51,8 +54,9 @@ para testar o demo.
 
 ## Validação
 
-- `src/lib/demoTrading.test.ts`: plano determinístico do ciclo, margem, PnL,
-  precedência do stop e persistência.
+- `src/lib/demoTrading.test.ts`: plano determinístico do ciclo, margem, PnL sem
+  dupla alavancagem, trailing stop, precedência do stop e persistência.
+- `src/lib/tradePnl.test.ts`: convenção única de PnL absoluto e percentual.
 - `src/lib/openPositionsChart.test.ts`: agrupamento das posições abertas por
   ativo, separando as séries Demo/Real e ignorando PnL inválido.
 - `e2e/dashboard.spec.ts`: liga o demo, roda um ciclo, confirma a posição paper,

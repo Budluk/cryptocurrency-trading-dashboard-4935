@@ -4,6 +4,7 @@ import { getUserId } from '@/lib/anonymousUser';
 import { useToast } from '@/hooks/use-toast';
 import {
   DEMO_INITIAL_BALANCE,
+  applyDemoTrailingStop,
   calculateDemoMargin,
   calculateDemoPnl,
   demoAvailableMargin,
@@ -80,6 +81,23 @@ export const useDemoTrading = (isDemoMode: boolean) => {
     const result = ledgerQueueRef.current.then(operation, operation);
     ledgerQueueRef.current = result.then(() => undefined, () => undefined);
     return result;
+  }, []);
+
+  /** Persiste o stop movido pelo trailing; falha não altera o estado local. */
+  const persistDemoStop = useCallback(async (positionId: string, stopLoss: number): Promise<boolean> => {
+    const userId = await getUserId();
+    const { data, error } = await supabase
+      .from('demo_positions')
+      .update({ stop_loss: stopLoss })
+      .eq('id', positionId)
+      .eq('user_id', userId)
+      .select('id');
+
+    if (error || !data?.length) {
+      console.warn(`⚠️ [DEMO] Falha ao atualizar stop trailing: ${error?.message ?? 'nenhuma linha atualizada'}`);
+      return false;
+    }
+    return true;
   }, []);
 
   const loadDemoAccount = useCallback(async () => {
@@ -193,7 +211,7 @@ export const useDemoTrading = (isDemoMode: boolean) => {
   ): Promise<{ success: boolean; pnl: number }> => withLedgerLock(async () => {
     loadTokenRef.current += 1;
     const pnl = calculateDemoPnl(
-      position.side, position.entry_price, exitPrice, position.quantity, position.leverage,
+      position.side, position.entry_price, exitPrice, position.quantity,
     );
     const margin = calculateDemoMargin(position.entry_price, position.quantity, position.leverage);
     const previous = { ...accountRef.current };
@@ -367,23 +385,34 @@ export const useDemoTrading = (isDemoMode: boolean) => {
         const currentPrice = await fetchCurrentPrice(pos.symbol);
         if (currentPrice <= 0) return { position: pos, keep: true };
 
-        const reason = demoExitReason(pos.side, currentPrice, pos.stop_loss, pos.take_profit);
+        // Trailing stop paper: só endurece o stop e persiste antes de usar o
+        // novo nível na decisão de saída. Se falhar, o stop antigo continua.
+        const trailingStop = applyDemoTrailingStop(
+          pos.side, pos.entry_price, currentPrice, pos.stop_loss,
+        );
+        let activeStop = pos.stop_loss;
+        if (trailingStop != null && (activeStop == null || Math.abs(trailingStop - activeStop) > 1e-8)) {
+          if (await persistDemoStop(pos.id, trailingStop)) activeStop = trailingStop;
+        }
+
+        const reason = demoExitReason(pos.side, currentPrice, activeStop, pos.take_profit);
         if (reason) {
-          await settlePosition(pos, currentPrice, reason);
+          await settlePosition({ ...pos, stop_loss: activeStop }, currentPrice, reason);
           return { position: pos, keep: false };
         }
 
-        const pnl = calculateDemoPnl(
-          pos.side, pos.entry_price, currentPrice, pos.quantity, pos.leverage,
-        );
-        return { position: { ...pos, current_price: currentPrice, pnl }, keep: true };
+        const pnl = calculateDemoPnl(pos.side, pos.entry_price, currentPrice, pos.quantity);
+        return {
+          position: { ...pos, stop_loss: activeStop, current_price: currentPrice, pnl },
+          keep: true,
+        };
       }));
 
       setPositions(results.filter((r) => r.keep).map((r) => r.position));
     } finally {
       syncingRef.current = false;
     }
-  }, [fetchCurrentPrice, isDemoMode, setPositions, settlePosition]);
+  }, [fetchCurrentPrice, isDemoMode, persistDemoStop, setPositions, settlePosition]);
 
   const unrealizedPnL = useMemo(
     () => demoPositions.reduce((sum, pos) => sum + pos.pnl, 0),

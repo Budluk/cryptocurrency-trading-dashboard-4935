@@ -10,6 +10,7 @@ export const ROBOT_RISK = {
   maxStopPct: RISK_LIMITS.maxStopPct,
   stopLossPct: 0.33,          // stop (%) — dentro do teto de 0.5%
   takeProfitPct: 0.60,        // alvo (%) — R:R ~1:1.8
+  minRiskReward: 1.7,         // R:R mínimo para aceitar a entrada
   maxConsecutiveLosses: RISK_LIMITS.killLosses,
   killDailyPnlPct: RISK_LIMITS.killDailyPnlPct,
   killPauseHours: RISK_LIMITS.killPauseHours,

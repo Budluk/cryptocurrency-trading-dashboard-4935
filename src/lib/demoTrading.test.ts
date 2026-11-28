@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   DEMO_INITIAL_BALANCE,
   DEMO_MODE_STORAGE_KEY,
+  applyDemoTrailingStop,
   calculateDemoMargin,
   calculateDemoPnl,
   demoAvailableMargin,
@@ -21,11 +22,21 @@ describe('demoTrading', () => {
     expect(calculateDemoMargin(0, 2, 5)).toBe(0);
   });
 
-  test('calcula PnL nos dois lados e rejeita entradas inválidas', () => {
-    expect(calculateDemoPnl('Buy', 100, 110, 2, 5)).toBe(100);
-    expect(calculateDemoPnl('Sell', 100, 90, 2, 5)).toBe(100);
-    expect(calculateDemoPnl('Buy', 100, 90, 2, 5)).toBe(-100);
-    expect(calculateDemoPnl('Buy', Number.NaN, 90, 2, 5)).toBe(0);
+  test('calcula PnL nos dois lados sem multiplicar pela alavancagem', () => {
+    expect(calculateDemoPnl('Buy', 100, 110, 2)).toBe(20);
+    expect(calculateDemoPnl('Sell', 100, 90, 2)).toBe(20);
+    expect(calculateDemoPnl('Buy', 100, 90, 2)).toBe(-20);
+    expect(calculateDemoPnl('Buy', Number.NaN, 90, 2)).toBe(0);
+  });
+
+  test('trailing stop só endurece depois da ativação', () => {
+    expect(applyDemoTrailingStop('Buy', 100, 100.2, 98)).toBe(98);
+    expect(applyDemoTrailingStop('Buy', 100, 101, 98)).toBeCloseTo(100.798, 3);
+    expect(applyDemoTrailingStop('Buy', 100, 101, 101.2)).toBe(101.2);
+    expect(applyDemoTrailingStop('Sell', 100, 100.2, 102)).toBe(102);
+    expect(applyDemoTrailingStop('Sell', 100, 99, 102)).toBeCloseTo(99.198, 3);
+    expect(applyDemoTrailingStop('Sell', 100, 99, 98.8)).toBe(98.8);
+    expect(applyDemoTrailingStop('Buy', Number.NaN, 101, 98)).toBeNull();
   });
 
   test('limita a margem disponível a 95% do saldo', () => {

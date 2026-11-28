@@ -7,6 +7,8 @@
  * ordens reais. As funções de storage apenas guardam preferências locais.
  */
 
+import { calculateTradePnl } from './tradePnl';
+
 export const DEMO_INITIAL_BALANCE = 20;
 export const DEMO_MAX_MARGIN_RATIO = 0.95;
 export const DEMO_MODE_STORAGE_KEY = "trading-demo-mode";
@@ -82,20 +84,21 @@ export function planDemoTrade(params: {
   };
 }
 
-/** PnL de uma posição demo, já com alavancagem aplicada. */
+/**
+ * PnL de uma posição demo em USDT.
+ *
+ * A alavancagem não é multiplicada aqui: `quantity` já é a quantidade do ativo
+ * base e foi dimensionada com `price * quantity / leverage` na margem. O mesmo
+ * cálculo é usado no fallback de posições reais, para kill switch, ML e painel
+ * não divergirem.
+ */
 export function calculateDemoPnl(
   side: DemoSide,
   entryPrice: number,
   exitPrice: number,
   quantity: number,
-  leverage: number,
 ): number {
-  const values = [entryPrice, exitPrice, quantity, leverage];
-  if (!values.every(Number.isFinite)) return 0;
-  if (entryPrice <= 0 || exitPrice <= 0 || quantity <= 0 || leverage <= 0) return 0;
-
-  const direction = side === "Buy" ? exitPrice - entryPrice : entryPrice - exitPrice;
-  return direction * quantity * leverage;
+  return calculateTradePnl(side, entryPrice, exitPrice, quantity);
 }
 
 /**
@@ -141,6 +144,34 @@ export function demoExitReason(
   }
 
   return null;
+}
+
+/** Move o stop a favor depois de um ganho mínimo, sem afrouxar o stop atual. */
+export const DEMO_TRAIL_ACTIVATION_PCT = 0.005; // 0,5% a favor
+export const DEMO_TRAIL_STOP_PCT = 0.002; // 0,2% de distância do preço
+
+export function applyDemoTrailingStop(
+  side: DemoSide,
+  entryPrice: number,
+  currentPrice: number,
+  stopLoss: number | null | undefined,
+): number | null {
+  const prices = [entryPrice, currentPrice];
+  if (!prices.every(Number.isFinite) || entryPrice <= 0 || currentPrice <= 0) return null;
+
+  const base = stopLoss != null && Number.isFinite(stopLoss) && stopLoss > 0
+    ? stopLoss
+    : null;
+
+  if (side === 'Buy') {
+    if (currentPrice < entryPrice * (1 + DEMO_TRAIL_ACTIVATION_PCT)) return base;
+    const trailing = currentPrice * (1 - DEMO_TRAIL_STOP_PCT);
+    return base == null ? trailing : Math.max(base, trailing);
+  }
+
+  if (currentPrice > entryPrice * (1 - DEMO_TRAIL_ACTIVATION_PCT)) return base;
+  const trailing = currentPrice * (1 + DEMO_TRAIL_STOP_PCT);
+  return base == null ? trailing : Math.min(base, trailing);
 }
 
 function safeStorage(): Storage | null {

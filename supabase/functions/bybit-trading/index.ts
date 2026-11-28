@@ -828,7 +828,9 @@ async function runAction(action: string, params: any = {}): Promise<any> {
     case 'get_positions':
       return await getPositions();
     case 'place_order':
-      return await placeOrder(params);
+      // O estado de risco carregado acima precisa chegar ao placeOrder: sem
+      // ele, o checkRiskBudget interno é ignorado na rota nativa da Bybit.
+      return await placeOrder(routedParams);
     case 'close_position':
       return await closePosition(params);
     case 'get_instruments':

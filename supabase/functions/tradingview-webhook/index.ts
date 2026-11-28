@@ -416,31 +416,46 @@ Deno.serve(async (req) => {
 
     console.log(`📊 Final SL: ${stopLoss.toFixed(4)} | TP: ${takeProfit.toFixed(4)} | R:R: ${riskReward.toFixed(1)}:1`);
 
-    // Chamar edge function de trading do Bybit - MODO REAL ATIVADO
-    const { data: tradeResult, error: tradeError } = await supabase.functions.invoke('bybit-trading', {
-      body: {
-        action: 'place_order',
-        isTestnet: false, // ⚡ CONTA REAL ATIVA
-        params: {
-          category: 'linear',
-          symbol: data.symbol,
-          side: data.action === 'buy' ? 'Buy' : 'Sell',
-          orderType: 'Market',
-          qty: data.qty.toString(),
-          leverage: leverage,
-          stopLoss: stopLoss.toFixed(4),
-          takeProfit: takeProfit.toFixed(4),
-          timeInForce: 'GTC'
+    // Ordens reais exigem opt-in explícito no servidor. Sem a flag, o sinal é
+    // registrado e devolvido como paper — nunca abre posição na corretora.
+    const liveTrading = Deno.env.get('TRADINGVIEW_ENABLE_LIVE') === 'true';
+    let tradeResult: unknown;
+    if (liveTrading) {
+      const { data: placed, error: tradeError } = await supabase.functions.invoke('bybit-trading', {
+        body: {
+          action: 'place_order',
+          isTestnet: false,
+          params: {
+            category: 'linear',
+            symbol: data.symbol,
+            side: data.action === 'buy' ? 'Buy' : 'Sell',
+            orderType: 'Market',
+            qty: data.qty.toString(),
+            leverage: leverage,
+            stopLoss: stopLoss.toFixed(4),
+            takeProfit: takeProfit.toFixed(4),
+            timeInForce: 'GTC'
+          }
         }
+      });
+
+      if (tradeError) {
+        console.error("❌ Trading error:", tradeError);
+        throw tradeError;
       }
-    });
-
-    if (tradeError) {
-      console.error("❌ Trading error:", tradeError);
-      throw tradeError;
+      tradeResult = placed;
+      console.log("✅ Trade executed:", tradeResult);
+    } else {
+      tradeResult = {
+        simulated: true,
+        reason: 'TRADINGVIEW_ENABLE_LIVE not enabled',
+        symbol: data.symbol,
+        side: data.action === 'buy' ? 'Buy' : 'Sell',
+        qty: Number(data.qty),
+        price: Number(data.price),
+      };
+      console.log("🧪 [PAPER] Sinal registrado sem ordem real:", tradeResult);
     }
-
-    console.log("✅ Trade executed:", tradeResult);
 
     // System user ID for webhook-initiated logs (required by NOT NULL constraint)
     const SYSTEM_USER_ID = '00000000-0000-0000-0000-000000000001';
@@ -507,6 +522,7 @@ Deno.serve(async (req) => {
     return new Response(
       JSON.stringify({ 
         status: "success", 
+        orderMode: liveTrading ? 'live' : 'paper',
         trade: tradeResult,
         validation,
         riskManagement: {

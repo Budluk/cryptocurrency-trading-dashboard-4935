@@ -45,6 +45,16 @@ do navegador.
 - Se alguma chave antiga vazou: revogar **no site da exchange** antes de trocar
   a nova; nunca reutilizar a antiga.
 
+## 2b. `TRADINGVIEW_ENABLE_LIVE` (opt-in de ordens reais)
+
+- Não é segredo, é um flag. **Padrão: ausente/desligado** → o webhook registra o
+  sinal e responde `orderMode: "paper"` com `trade.simulated: true`, sem abrir
+  ordem na Bybit.
+- Só definir `TRADINGVIEW_ENABLE_LIVE=true` em `Edge Functions → Secrets` quando
+  houver autorização explícita para operar com dinheiro real; depois, redeploy de
+  `tradingview-webhook` pela aba **Code**.
+- O smoke diário continua podendo validar assinatura e campos com o flag desligado.
+
 ## 3. `SUPABASE_SERVICE_ROLE_KEY` e segredos do Actions
 
 - A service role key é gerenciada pelo Supabase; vê-la em
