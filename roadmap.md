@@ -45,7 +45,7 @@
 - [x] Commit/push (`7927fa5`), CI 8/8 e deploy da `bybit-trading` pela aba **Code** (HTTP 201). O primeiro smoke (#3) falhou porque o deploy ainda servia 7 venues; após novo deploy confirmado, o smoke #4 passou com 9 venues e `risk_status`.
 - [x] Limpeza final dos avisos do CI: `supabase/setup-cli@v3`, `codecov/codecov-action@v7`, `actions/upload-artifact@v7` com `if-no-files-found: ignore`, relatório HTML do Playwright (`open: "never"`) e correção dos `any`/dependências de hook em `BybitPositionsPanel`, `LargeOrdersHistory` e `AntiLossMonitor`. Commit `ee60e10`, CI 8/8 no run `46081037315` e `Daily Smoke #4` verde no run `46081494408`. Issue de alerta #2 comentada e fechada.
 - [x] UI de produção (preview Lovable) conferida: 9 venues com badges Testnet/Sinais/Simulação, contratos B3 vigentes e aba **Risco** com limites lidos do servidor, sem chaves, flags de live ou URLs.
-- [ ] Usuário digitar `B3_WEBHOOK_SECRET` no form já aberto do GitHub Actions (valor nunca lido pelo agente); depois confirmar presença apenas pelo nome e reexecutar o smoke.
+- [x] `B3_WEBHOOK_SECRET` configurado no GitHub Actions em 29/11/2026 (00:59 UTC), sem exposição do valor; o `Daily Smoke` #7 confirmou a assinatura B3.
 
 ## Modo demo operacional (implementado em 27/11/2026)
 - [x] Modo persistente (`trading-demo-mode`): um reload não restaura o robô em conta real; badge **Demo (paper)** e botão **Rodar 1 ciclo** para teste imediato.
@@ -55,7 +55,7 @@
 - [x] Gráfico de operações em andamento na aba **Robô**: barras comparativas de PnL aberto por ativo para as posições Demo (paper) e Reais, sem novas chamadas à exchange.
 - [x] Correção do ledger demo: aberturas e fechamentos serializados, `id` da posição da UI gravado no banco, update com verificação de linha afetada, PnL não duplicado (o trigger de `demo_trades` já credita a conta) e UI atualizada só após a persistência. E2E confirma que o `demo_positions` não devolve posição aberta após reload.
 - [x] Regras puras e testes em `src/lib/demoTrading.ts`/`.test.ts` (margem, PnL, stop antes de take profit, persistência) e E2E que confirma zero ordens reais no demo. Manual em `docs/demo-mode.md`.
-- [ ] Validar CI/push e productionização após a aprovação explícita do usuário (nova release fora do escopo da `v1.0.5`).
+- [x] CI/push e productionização validados com aprovação explícita: release `v1.0.7` em `bd77202`, CI #49 e `Daily Smoke` #7 verdes.
 
 ## Simplificação visual (concluída em 28/11/2026)
 - [x] Organizar navegação, saldo e posições; separar controles do robô e recolher detalhes extras
@@ -73,7 +73,7 @@
 ## Pendências externas/opcionais
 - [ ] FreeLLMAPI sem endereço público (Cloudflare Tunnel pendente); o roteador já usa Groq/OpenAI/Lovable
 - [ ] Créditos na OpenAI/Lovable para reduzir a dependência do free tier do Groq
-- [ ] `B3_WEBHOOK_SECRET` no GitHub Actions é opcional: sem ele o `Daily Smoke` pula apenas o teste com assinatura válida
+- [x] `B3_WEBHOOK_SECRET` configurado no GitHub Actions e validado pelo `Daily Smoke` #7; o teste assinado passou a rodar em vez de ser pulado.
 - [ ] `ai_status` exige o JWT da própria função (`verify_jwt = true`); chamada pública não foi habilitada
 
 ## Lote operacional (entradas, saídas, lucro, ordens e paper)
@@ -83,5 +83,10 @@
 - [x] Rota nativa `place_order` da Bybit agora recebe `__risk_state`, então o `checkRiskBudget` server-side não é contornado
 - [x] Webhook TradingView em paper por padrão: sem `TRADINGVIEW_ENABLE_LIVE=true`, responde `orderMode:"paper"` e não envia ordem
 - [x] Migration `20261128140000_demo_ledger_versioning.sql`: `demo_trades` com RLS por usuário e trigger de crédito criado somente se não houver outro trigger
-- [ ] Aplicar a migration e validar RLS com `supabase/tests/selected_read_permissions.sql` (ação real no banco, exige autorização explícita)
-- [ ] Publicar lote: commit + push + CI + deploy das funções alteradas + release (mediante confirmação explícita)
+- [x] Migration `20261128140000_demo_ledger_versioning.sql` aplicada; RLS validada com `supabase/tests/selected_read_permissions.sql` e política anônima legada removida pela migration `20261128150000_demo_trades_revoke_anonymous.sql`.
+- [x] Lote publicado: commits `8229b11` e `bd77202`, CI #49, deploy de `tradingview-webhook`/`bybit-trading` e release `v1.0.7` Latest; `Daily Smoke` #7 verde.
+
+## Fechamento operacional (29/11/2026 UTC)
+- [x] `B3_WEBHOOK_SECRET` rotacionado no Supabase (00:55 UTC) e atualizado no GitHub Actions (00:59 UTC), sem expor o valor; `tradingview-webhook` redeployado.
+- [x] `Daily Smoke` #7 verde (`46209107668`): webhook B3 assinado `ignored`, `place_order` em `dry_run` e 0 erros de aplicação.
+- [x] Release `v1.0.7` permanece Latest em `bd77202`; CI #49 verde e nenhuma ordem real executada.
