@@ -64,3 +64,14 @@ para testar o demo.
   posição aberta retornou e que **nenhum** `place_order`, `set_trading_stop`,
   `get_positions` ou `get_balance` foi enviado depois do demo.
 - `dry_run` do chat continua separado: ele não grava nada e não abre ordens.
+
+## Gráfico da operação no chat
+
+- Depois de uma abertura confirmada (`execute_order` executado), o chat mostra um
+  card "Operação ao vivo" com velas de 1 minuto da Bybit, atualizadas a cada
+  15 segundos. O card é somente leitura: não envia ordens nem altera stops.
+- As linhas mostram entrada, stop, alvo e preço atual; o cabeçalho traz lado e
+  R:R. Quando a entrada não está no payload da ordem, ela é sinalizada como
+  estimada e o PnL fica oculto para não sugerir precisão falsa.
+- O card desaparece quando o chat registra um `execute_close` executado para o
+  mesmo símbolo.
