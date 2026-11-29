@@ -134,6 +134,7 @@ export function OrderFlowDashboard() {
     return () => {
       ws.close();
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- Callbacks e filtros são lidos do render inicial; incluí-los reconectaria o WebSocket em loop.
   }, []);
 
   const getFlowBadge = (flow: string) => {

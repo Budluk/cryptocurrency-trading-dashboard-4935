@@ -2,6 +2,10 @@ import { useEffect, useRef, useCallback } from 'react';
 import { supabase } from "@/integrations/supabase/client";
 import { getUserId } from "@/lib/anonymousUser";
 import { useToast } from "@/hooks/use-toast";
+import type { Json } from "@/integrations/supabase/types";
+
+// Treinar a cada 5 minutos se houver novos trades
+const TRAINING_INTERVAL = 5 * 60 * 1000;
 
 interface TradeData {
   symbol: string;
@@ -77,22 +81,7 @@ export const useContinuousMLTraining = () => {
   const { toast } = useToast();
   const lastTrainingTime = useRef<number>(0);
   const tradesBuffer = useRef<TradeData[]>([]);
-  const TRAINING_INTERVAL = 5 * 60 * 1000; // Treinar a cada 5 minutos se houver novos trades
   const MIN_TRADES_FOR_UPDATE = 3; // Mínimo de trades para atualizar
-
-  // 📊 Adicionar trade ao buffer para treinamento
-  const addTradeToBuffer = useCallback((trade: TradeData) => {
-    console.log('📚 Trade adicionado ao buffer de treinamento:', trade.symbol);
-    tradesBuffer.current.push(trade);
-
-    // Se acumulamos trades suficientes, iniciar treinamento
-    if (tradesBuffer.current.length >= MIN_TRADES_FOR_UPDATE) {
-      const now = Date.now();
-      if (now - lastTrainingTime.current > TRAINING_INTERVAL) {
-        triggerIncrementalTraining();
-      }
-    }
-  }, []);
 
   // 🧠 Treinar incrementalmente com novos dados
   const triggerIncrementalTraining = useCallback(async () => {
@@ -156,6 +145,20 @@ export const useContinuousMLTraining = () => {
     }
   }, []);
 
+  // 📊 Adicionar trade ao buffer para treinamento
+  const addTradeToBuffer = useCallback((trade: TradeData) => {
+    console.log('📚 Trade adicionado ao buffer de treinamento:', trade.symbol);
+    tradesBuffer.current.push(trade);
+
+    // Se acumulamos trades suficientes, iniciar treinamento
+    if (tradesBuffer.current.length >= MIN_TRADES_FOR_UPDATE) {
+      const now = Date.now();
+      if (now - lastTrainingTime.current > TRAINING_INTERVAL) {
+        triggerIncrementalTraining();
+      }
+    }
+  }, [triggerIncrementalTraining]);
+
   // 📈 Atualizar estatísticas no ML config sem retreinar completamente
   const updateMLConfigStats = async (userId: string, newTrades: TradeData[]) => {
     try {
@@ -217,7 +220,7 @@ export const useContinuousMLTraining = () => {
         .slice(0, 6)
         .map(([hour]) => parseInt(hour));
 
-      // Atualizar ML config - cast para any para compatibilidade com Json type
+      // Atualizar ML config - normalizar para Json antes de salvar
       const updatedPatterns = JSON.parse(JSON.stringify({
         ...currentPatterns,
         symbolPerformance,
@@ -232,7 +235,7 @@ export const useContinuousMLTraining = () => {
         .from('ml_adaptive_config')
         .update({
           trades_analyzed: newTotal,
-          optimal_patterns: updatedPatterns as any,
+          optimal_patterns: updatedPatterns as Json,
           updated_at: new Date().toISOString(),
         })
         .eq('user_id', userId);

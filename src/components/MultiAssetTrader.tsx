@@ -8,6 +8,7 @@ import { Progress } from "@/components/ui/progress";
 import { Play, Square, Zap, DollarSign, TrendingUp, Target, Network, Brain, ShieldAlert, Clock, Wallet, Crosshair, Sparkles, FlaskConical } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/integrations/supabase/client";
+import type { Json } from "@/integrations/supabase/types";
 import { usePositions } from "@/contexts/PositionsContext";
 import { useSmartExitManager } from "@/hooks/useSmartExitManager";
 import { useContinuousMLTraining } from "@/hooks/useContinuousMLTraining";
@@ -47,6 +48,106 @@ interface Trade {
   timestamp: string;
 }
 
+// Tipos locais para payloads dinâmicos (Bybit/edge functions), sem recorrer a `any`.
+interface MlOptimalPatterns {
+  pyramiding?: { maxLevels?: number; threshold?: number };
+  criticalWarnings?: string[];
+  symbolsToAvoid?: string[];
+}
+
+interface MlConfigState {
+  is_enabled?: boolean;
+  trades_analyzed?: number | null;
+  confidence_score?: number | null;
+  recommended_leverage?: number | null;
+  recommended_stop_loss_pct?: number | null;
+  recommended_take_profit_pct?: number | null;
+  optimal_patterns?: MlOptimalPatterns | Json | null;
+}
+
+interface ComprehensiveAIAnalysis {
+  compositeScore: number;
+  scalpingConfig: {
+    action: 'buy' | 'sell' | 'wait';
+    confidence: number;
+    support5m: number;
+    resistance5m: number;
+  };
+  technical: {
+    m1: {
+      signal: string;
+      rsi: number;
+      score: number;
+      emaCrossover?: string;
+      volumeAboveAvg?: boolean;
+      volumeRatio?: number;
+      isLateral?: boolean;
+      priceAboveVwap?: boolean;
+      priceBelowVwap?: boolean;
+      ema?: { ema9: number; ema21: number; ema50: number };
+      vwap?: number;
+      macd?: { histogram: number };
+    };
+    m5: {
+      trend: string;
+      support: number;
+      resistance: number;
+      emaCrossover?: string;
+      isLateral?: boolean;
+      rsi?: number;
+    };
+    m15?: { trend: string };
+    alignment: string;
+  };
+  sentiment: { fearGreedIndex: number; signal: string };
+  onChain: { signal: string; fundingRate: number };
+}
+
+interface BybitTicker {
+  symbol: string;
+  lastPrice?: string;
+  price24hPcnt?: string;
+  turnover24h?: string;
+  bid1Price?: string;
+  ask1Price?: string;
+  highPrice24h?: string;
+  lowPrice24h?: string;
+}
+
+interface BybitInstrument {
+  symbol: string;
+  status?: string;
+  quoteCoin?: string;
+  leverageFilter?: { maxLeverage?: string };
+  lotSizeFilter?: { minOrderQty?: string; qtyStep?: string; maxOrderQty?: string };
+}
+
+interface BybitPosition {
+  symbol: string;
+  side: string;
+  size: string;
+  markPrice: string;
+  unrealisedPnl: string;
+  avgPrice: string;
+  leverage: string;
+}
+
+interface BybitClosedPnl {
+  symbol: string;
+  updatedTime: string;
+  closedPnl: string;
+  execType?: string;
+}
+
+function asMlOptimalPatterns(value: unknown): MlOptimalPatterns | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return value as MlOptimalPatterns;
+}
+
+function isUnknownRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 export const MultiAssetTrader = () => {
   const [isRunning, setIsRunning] = useState(false);
   const tradingLockRef = useRef(false);
@@ -63,7 +164,7 @@ export const MultiAssetTrader = () => {
   const [cycleCount, setCycleCount] = useState(0);
   const [dailyPnL, setDailyPnL] = useState(0);
   const [consecutiveLosses, setConsecutiveLosses] = useState(0);
-  const [mlConfig, setMlConfig] = useState<any>(null);
+  const [mlConfig, setMlConfig] = useState<MlConfigState | null>(null);
   const { toast } = useToast();
   // 🔍 Diagnóstico de gates do último ciclo
   const [gateDiagnostics, setGateDiagnostics] = useState<{
@@ -177,8 +278,8 @@ export const MultiAssetTrader = () => {
   } = useMLAutoCorrector();
   
   // AI cache for comprehensive analysis
-  const aiAnalysisCache = useRef<Map<string, { data: any; timestamp: number }>>(new Map());
-  const instrumentsCache = useRef<{ data: any[]; timestamp: number }>({ data: [], timestamp: 0 });
+  const aiAnalysisCache = useRef<Map<string, { data: ComprehensiveAIAnalysis | null; timestamp: number }>>(new Map());
+  const instrumentsCache = useRef<{ data: BybitInstrument[]; timestamp: number }>({ data: [], timestamp: 0 });
   const INSTRUMENTS_CACHE_TTL = 300000; // 5 min — instruments rarely change
   const { calculateExposure, classifyVolatilityRisk, getAdaptiveTrailingConfig: getAdvancedTrailing, checkAssetCorrelation, getProtectProfitLevel } = useAdvancedRiskManager();
   
@@ -263,7 +364,7 @@ export const MultiAssetTrader = () => {
       const wins = recent20.filter(t => (t.realized_pnl || 0) > 0).length;
       setHistoricalWinRate((wins / recent20.length) * 100);
     }
-  }, [closedPositions, addTradeToBuffer]);
+  }, [closedPositions, addTradeToBuffer, recordTradeResult]);
 
   // Carregar saldo inicial e treinar IA
   useEffect(() => {
@@ -295,6 +396,9 @@ export const MultiAssetTrader = () => {
       console.log('✅ Inicialização completa');
     };
     init();
+    // Inicialização intencionalmente única: as funções de sync do hook trocam de
+    // identidade a cada atualização de saldo/posições e repeti-las geraria um ciclo.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- efeito de montagem; syncs com identidade instável não devem reiniciá-lo
   }, [trainOnWinningPatterns, loadHistoricalPatterns]);
 
   // Restaurar estado e garantir config existe
@@ -358,7 +462,7 @@ export const MultiAssetTrader = () => {
       console.log('📊 Estado trader:', config?.trader_is_running ? 'ATIVO' : 'PARADO');
     };
     restoreTraderState();
-  }, []);
+  }, [toast]);
 
   // Sincronizar PnL de posições fechadas com Bybit e registrar no anti-loss
   const syncClosedPositionsPnL = useCallback(async () => {
@@ -407,7 +511,7 @@ export const MultiAssetTrader = () => {
         let closeReason = 'UNKNOWN';
 
         // 1. Tentar encontrar no Bybit por símbolo + tempo
-        const symbolMatches = pnlList.filter((p: any) => p.symbol === pos.symbol);
+        const symbolMatches = pnlList.filter((p: BybitClosedPnl) => p.symbol === pos.symbol);
         
         if (symbolMatches.length > 0 && pos.closed_at) {
           const posCloseTime = new Date(pos.closed_at).getTime();
@@ -487,7 +591,7 @@ export const MultiAssetTrader = () => {
     } catch (error) {
       console.error('❌ Erro ao sincronizar PnL:', error);
     }
-  }, [recordTradeResult, isDemoMode]);
+  }, [recordTradeResult, isDemoMode, isTestnet]);
 
   // Smart exits + sync de preços/PnL no banco
   const updateSmartExits = useCallback(async () => {
@@ -504,14 +608,14 @@ export const MultiAssetTrader = () => {
 
       // positions data is array directly
       const positionsList = Array.isArray(data.data) ? data.data : (data.data?.list || []);
-      const openPositionsData = positionsList.filter((p: any) => parseFloat(p.size) > 0);
-      const volatilityMap = (window as any).assetVolatility || new Map();
+      const openPositionsData = positionsList.filter((p: BybitPosition) => parseFloat(p.size) > 0);
+      const volatilityMap = (window as Window & { assetVolatility?: Map<string, number> }).assetVolatility || new Map<string, number>();
 
       // ✅ Atualizar current_price/unrealized_pnl no banco (para dashboard e IA)
       if (openPositionsData.length > 0) {
         const userId = await getUserId();
         const symbols: string[] = Array.from(
-          new Set<string>(openPositionsData.map((p: any) => String(p.symbol)))
+          new Set<string>(openPositionsData.map((p: BybitPosition) => String(p.symbol)))
         );
 
         const { data: dbRows, error: dbErr } = await supabase
@@ -537,7 +641,7 @@ export const MultiAssetTrader = () => {
           }
 
           await Promise.all(
-            openPositionsData.map(async (p: any) => {
+            openPositionsData.map(async (p: BybitPosition) => {
               const key = `${p.symbol}-${p.side}`;
               const id = latestIdByKey.get(key);
               if (!id) return;
@@ -559,7 +663,7 @@ export const MultiAssetTrader = () => {
 
         // ⏰ Passar openedAtMap para processOpenPositions (saída por tempo)
         if (smartExitEnabled) {
-          const positionsData = openPositionsData.map((p: any) => ({
+          const positionsData = openPositionsData.map((p: BybitPosition) => ({
             symbol: p.symbol,
             side: p.side,
             size: parseFloat(p.size),
@@ -576,7 +680,7 @@ export const MultiAssetTrader = () => {
       }
 
       // Detectar posições que fecharam e sincronizar PnL
-      const openSymbols = new Set(openPositionsData.map((p: any) => p.symbol));
+      const openSymbols = new Set(openPositionsData.map((p: BybitPosition) => p.symbol));
       const previousSymbols = Array.from(positionTracking.keys());
       const closedSymbols = previousSymbols.filter(s => !openSymbols.has(s));
 
@@ -647,7 +751,7 @@ export const MultiAssetTrader = () => {
 
         const openSymbols = demoPositions.map(p => p.symbol);
         const candidates = tickers
-          .map((t: any) => ({
+          .map((t: BybitTicker) => ({
             symbol: String(t.symbol || ''),
             price: Number(t.lastPrice || 0),
             changePct: Number(t.price24hPcnt || 0) * 100,
@@ -785,7 +889,7 @@ export const MultiAssetTrader = () => {
       }
 
       // Buscar instrumentos (com cache de 5min)
-      let tradableAssets: any[];
+      let tradableAssets: BybitInstrument[];
       const now = Date.now();
       if (instrumentsCache.current.data.length > 0 && now - instrumentsCache.current.timestamp < INSTRUMENTS_CACHE_TTL) {
         tradableAssets = instrumentsCache.current.data;
@@ -801,7 +905,7 @@ export const MultiAssetTrader = () => {
         }
 
         const instruments = Array.isArray(instrumentsData.data) ? instrumentsData.data : (instrumentsData.data?.list || []);
-        tradableAssets = instruments.filter((inst: any) => inst.status === 'Trading' && inst.quoteCoin === 'USDT');
+        tradableAssets = instruments.filter((inst: BybitInstrument) => inst.status === 'Trading' && inst.quoteCoin === 'USDT');
         instrumentsCache.current = { data: tradableAssets, timestamp: now };
         console.log(`📊 ${tradableAssets.length} ativos tradáveis (fresh)`);
       }
@@ -826,8 +930,8 @@ export const MultiAssetTrader = () => {
       }
       
       // === FILTRO AVANÇADO DE ATIVOS PARA SCALPING ===
-      const assetsWithVolatility = tradableAssets.map((instrument: any) => {
-        const ticker = tickers.find((t: any) => t.symbol === instrument.symbol);
+      const assetsWithVolatility = tradableAssets.map((instrument: BybitInstrument) => {
+        const ticker = tickers.find((t: BybitTicker) => t.symbol === instrument.symbol);
         if (!ticker) return null;
         
         const priceChange = parseFloat(ticker?.price24hPcnt || '0') * 100;
@@ -1109,7 +1213,7 @@ export const MultiAssetTrader = () => {
           const lowPrice = parseFloat(ticker.lowPrice24h);
           
           // v23: Use cached AI or skip if unavailable (prefetch happens before loop)
-          let comprehensiveAI = null;
+          let comprehensiveAI: ComprehensiveAIAnalysis | null = null;
           const cached = aiAnalysisCache.current.get(symbol);
           if (cached && Date.now() - cached.timestamp < 60000) {
             comprehensiveAI = cached.data;
@@ -1627,7 +1731,7 @@ export const MultiAssetTrader = () => {
             }
           } else {
             // Modo real - Bybit API
-            const orderParams: Record<string, any> = {
+            const orderParams: Record<string, string | number | boolean> = {
               category: 'linear', symbol,
               side: analysisResult.action === 'BUY' ? 'Buy' : 'Sell',
               orderType, qty: qtyStr,
@@ -1798,16 +1902,21 @@ export const MultiAssetTrader = () => {
     }
   };
 
+  // Ref de chamada: mantém o ciclo disponível aos timers sem reiniciá-los a
+  // cada render (o corpo da função depende de muito estado volátil do robô).
+  const analyzeAndTradeRef = useRef(analyzeAndTrade);
+  analyzeAndTradeRef.current = analyzeAndTrade;
+
   // Loop principal - otimizado com intervalos maiores
   useEffect(() => {
     if (!isRunning) return;
 
     // Executar imediatamente
-    analyzeAndTrade();
+    analyzeAndTradeRef.current();
 
     // v7: Intervalo principal: 60s (era 45s) — menos overtrading
     const interval = setInterval(() => {
-      if (isRunning) analyzeAndTrade();
+      if (isRunning) analyzeAndTradeRef.current();
     }, 60000);
 
     // Smart exits: 45s — balanced between responsiveness and API pressure
@@ -1833,7 +1942,8 @@ export const MultiAssetTrader = () => {
   // Pyramiding
   useEffect(() => {
     if (isDemoMode) return; // Pyramiding usa place_order real: desligado no demo.
-    if (!scaleInOutEnabled || !isRunning || !mlConfig?.optimal_patterns?.pyramiding) return;
+    const pyramidingConfig = asMlOptimalPatterns(mlConfig?.optimal_patterns)?.pyramiding;
+    if (!scaleInOutEnabled || !isRunning || !pyramidingConfig) return;
     
     const monitorPyramiding = async () => {
       const { data: openPos } = await supabase
@@ -1846,8 +1956,8 @@ export const MultiAssetTrader = () => {
       
       for (const position of openPos) {
         const tracking = pyramidingTracking.get(position.symbol);
-        const maxLevels = mlConfig.optimal_patterns.pyramiding.maxLevels || 2;
-        const threshold = mlConfig.optimal_patterns.pyramiding.threshold || 1.5;
+        const maxLevels = pyramidingConfig.maxLevels || 2;
+        const threshold = pyramidingConfig.threshold || 1.5;
         
         if (tracking && tracking.timesAdded >= maxLevels) continue;
         
@@ -1917,7 +2027,7 @@ export const MultiAssetTrader = () => {
     // Pyramiding: 60s (era 30s)
     const interval = setInterval(monitorPyramiding, 60000);
     return () => clearInterval(interval);
-  }, [scaleInOutEnabled, isRunning, isDemoMode, mlConfig, pyramidingTracking]);
+  }, [scaleInOutEnabled, isRunning, isDemoMode, isTestnet, toast, mlConfig, pyramidingTracking]);
 
   const cleanupOrphanPositions = useCallback(async () => {
     if (isDemoMode) return;
@@ -1930,12 +2040,16 @@ export const MultiAssetTrader = () => {
         body: { action: 'get_positions', isTestnet, params: { category: 'linear', settleCoin: 'USDT' } }
       });
 
-      const positionsList = Array.isArray((bybitData as any)?.data)
-        ? (bybitData as any).data
-        : ((bybitData as any)?.data?.list || []);
+      const bybitPayload: unknown = bybitData;
+      const payloadData = isUnknownRecord(bybitPayload) ? bybitPayload.data : undefined;
+      const positionsList: BybitPosition[] = Array.isArray(payloadData)
+        ? payloadData as BybitPosition[]
+        : isUnknownRecord(payloadData) && Array.isArray(payloadData.list)
+          ? payloadData.list as BybitPosition[]
+          : [];
 
-      const realPositions = (positionsList || []).filter((p: any) => parseFloat(p.size || '0') > 0);
-      const realSymbols = new Set(realPositions.map((p: any) => `${p.symbol}-${p.side}`));
+      const realPositions = positionsList.filter((p: BybitPosition) => parseFloat(p.size || '0') > 0);
+      const realSymbols = new Set(realPositions.map((p: BybitPosition) => `${p.symbol}-${p.side}`));
       console.log(`📊 ${realPositions.length} posições reais no Bybit`);
 
       const idsToClose: string[] = [];
@@ -2065,6 +2179,8 @@ export const MultiAssetTrader = () => {
     setConsecutiveLosses(0);
     toast({ title: "🔄 Reset Completo" });
   };
+
+  const mlOptimalPatterns = asMlOptimalPatterns(mlConfig?.optimal_patterns);
 
   return (
     <div className="space-y-4">
@@ -2341,20 +2457,20 @@ export const MultiAssetTrader = () => {
               </div>
               
               {/* Alertas críticos do ML */}
-              {mlConfig?.optimal_patterns?.criticalWarnings?.length > 0 && (
+              {(mlOptimalPatterns?.criticalWarnings?.length ?? 0) > 0 && (
                 <div className="p-2 bg-destructive/10 border border-destructive/30 rounded-lg mb-2">
                   <div className="text-xs font-medium text-destructive mb-1">⚠️ Alertas Críticos</div>
-                  {mlConfig.optimal_patterns.criticalWarnings.slice(0, 2).map((warning: string, i: number) => (
+                  {mlOptimalPatterns?.criticalWarnings?.slice(0, 2).map((warning: string, i: number) => (
                     <div key={i} className="text-xs text-destructive/80 line-clamp-2">{warning}</div>
                   ))}
                 </div>
               )}
               
               {/* Símbolos a evitar */}
-              {mlConfig?.optimal_patterns?.symbolsToAvoid?.length > 0 && (
+              {(mlOptimalPatterns?.symbolsToAvoid?.length ?? 0) > 0 && (
                 <div className="p-2 bg-warning/10 border border-warning/30 rounded-lg">
                   <div className="text-xs font-medium text-warning mb-1">🚫 Símbolos Bloqueados</div>
-                  <div className="text-xs text-warning/80">{mlConfig.optimal_patterns.symbolsToAvoid.join(', ')}</div>
+                  <div className="text-xs text-warning/80">{mlOptimalPatterns?.symbolsToAvoid?.join(', ')}</div>
                 </div>
               )}
             </>

@@ -95,6 +95,7 @@ export const PositionsProvider = ({ children }: { children: ReactNode }) => {
   );
 };
 
+// eslint-disable-next-line react-refresh/only-export-components -- usePositions é o hook de consumo do provider; movê-lo exigiria alterar consumidores fora do escopo.
 export const usePositions = () => {
   const context = useContext(PositionsContext);
   if (context === undefined) {

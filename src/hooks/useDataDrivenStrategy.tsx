@@ -268,7 +268,7 @@ export const useDataDrivenStrategy = () => {
   
   
   // Filtrar ativos para hora atual
-  const filterAssetsDataDriven = useCallback((assets: any[]): any[] => {
+  const filterAssetsDataDriven = useCallback(<T extends { symbol: string },>(assets: T[]): T[] => {
     const currentHourUTC = new Date().getUTCHours();
     const hourAssets = (HOUR_ASSET_MAP[currentHourUTC] || []).filter(a =>
       a.winRate >= 50 && !GLOBAL_BLACKLIST.has(a.symbol)

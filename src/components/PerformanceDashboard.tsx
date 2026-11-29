@@ -33,6 +33,19 @@ interface SignalHistory {
   status: string;
 }
 
+interface EquityPoint {
+  date: string;
+  equity: number;
+  pnl: number;
+  drawdown: number;
+}
+
+interface SymbolPerformance {
+  symbol: string;
+  count: number;
+  totalPnl: number;
+}
+
 const PerformanceDashboard = () => {
   const [period, setPeriod] = useState('7d');
   const [selectedMetric, setSelectedMetric] = useState('pnl');
@@ -106,7 +119,7 @@ const PerformanceDashboard = () => {
     
     return tradeHistory.reduce((acc, trade, index) => {
       const date = new Date(trade.closed_at).toLocaleDateString();
-      const realizedPnl = (trade as any).realized_pnl || 0;
+      const realizedPnl = trade.realized_pnl || 0;
       
       const prevEquity = index > 0 ? acc[index - 1].equity : 10000;
       const newEquity = prevEquity + realizedPnl;
@@ -119,7 +132,7 @@ const PerformanceDashboard = () => {
       });
       
       return acc;
-    }, [] as any[]);
+    }, [] as EquityPoint[]);
   }, [tradeHistory]);
 
   // Calcular ROI e Sharpe Ratio - memoizado
@@ -143,7 +156,7 @@ const PerformanceDashboard = () => {
     
     return tradeHistory.reduce((acc, trade) => {
       const existing = acc.find(item => item.symbol === trade.symbol);
-      const realizedPnl = (trade as any).realized_pnl || 0;
+      const realizedPnl = trade.realized_pnl || 0;
       if (existing) {
         existing.count += 1;
         existing.totalPnl += realizedPnl;
@@ -151,7 +164,7 @@ const PerformanceDashboard = () => {
         acc.push({ symbol: trade.symbol, count: 1, totalPnl: realizedPnl });
       }
       return acc;
-    }, [] as any[]);
+    }, [] as SymbolPerformance[]);
   }, [tradeHistory]);
 
   const getPerformanceColor = (value: number, type: 'pnl' | 'percentage') => {
@@ -305,7 +318,7 @@ const PerformanceDashboard = () => {
               <XAxis dataKey="date" />
               <YAxis />
               <Tooltip 
-                formatter={(value: any) => [`$${(value || 0).toFixed(2)}`, 'Saldo']}
+                formatter={(value) => [`$${Number(value || 0).toFixed(2)}`, 'Saldo']}
               />
               <Area 
                 type="monotone" 
@@ -327,8 +340,8 @@ const PerformanceDashboard = () => {
               <XAxis dataKey="symbol" />
               <YAxis />
               <Tooltip 
-                formatter={(value: any, name: string) => [
-                  name === 'totalPnl' ? `$${(value || 0).toFixed(2)}` : value,
+                formatter={(value, name) => [
+                  name === 'totalPnl' ? `$${Number(value || 0).toFixed(2)}` : value,
                   name === 'totalPnl' ? 'P&L Total' : 'Trades'
                 ]}
               />
@@ -365,8 +378,8 @@ const PerformanceDashboard = () => {
                 </div>
               </div>
               <div className="text-right">
-                <div className={`font-semibold ${getPerformanceColor((trade as any).realized_pnl || 0, 'pnl')}`}>
-                  ${((trade as any).realized_pnl || 0).toFixed(2)}
+                <div className={`font-semibold ${getPerformanceColor(trade.realized_pnl || 0, 'pnl')}`}>
+                  ${(trade.realized_pnl || 0).toFixed(2)}
                 </div>
                 <div className="text-xs text-muted-foreground">
                   {new Date(trade.closed_at).toLocaleString()}

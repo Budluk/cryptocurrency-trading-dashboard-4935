@@ -24,13 +24,13 @@ export default tseslint.config(
         { allowConstantExport: true },
       ],
       "@typescript-eslint/no-unused-vars": "off",
-      // Dívida legada: `any` aparece em respostas dinâmicas de Supabase/Bybit.
-      // Continua visível como aviso; nos módulos novos abaixo é erro.
-      "@typescript-eslint/no-explicit-any": "warn",
+      // Dívida legada quitada: payloads dinâmicos usam tipos locais/`unknown`.
+      // Deno continua com exceção explícita mais abaixo.
+      "@typescript-eslint/no-explicit-any": "error",
     },
   },
   {
-    // Módulos escritos neste branch não usam `any`: manter barreira rígida.
+    // Barreira explícita nos módulos de risco e agentes (além da regra global).
     files: [
       "src/config/riskLimits.ts",
       "src/hooks/useSignalGateway.ts",

@@ -30,6 +30,23 @@ interface CorrectionAnalysis {
   criticalIssues: string[];
 }
 
+interface StoredAnalysis {
+  winRate?: number;
+  profitFactor?: number;
+  avgRR?: number;
+  consecutiveLosses?: number;
+}
+
+interface AutoCorrectionPatterns {
+  blockedSymbols?: string[];
+  blockedHours?: number[];
+  minConfidence?: number;
+  positionSizeMultiplier?: number;
+  autoCorrections?: CorrectionAction[];
+  analysis?: StoredAnalysis;
+  criticalIssues?: string[];
+}
+
 // Intervalo de auto-correção: 5 minutos
 const AUTO_CORRECTION_INTERVAL = 5 * 60 * 1000;
 
@@ -218,7 +235,7 @@ export const useMLAutoCorrector = () => {
         return;
       }
 
-      const patterns = data.optimal_patterns as any || {};
+      const patterns = (data.optimal_patterns as unknown as AutoCorrectionPatterns | null) || {};
       
       // Carregar configuração incluindo análise se disponível
       const config: AutoCorrectionConfig = {

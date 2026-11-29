@@ -63,6 +63,11 @@ interface TradingSignal {
   insights: string[];
 }
 
+// Registro de PnL fechado da Bybit; o conteúdo é repassado à edge function.
+interface BybitClosedPnlRecord {
+  [field: string]: unknown;
+}
+
 export const useAITradingIntelligence = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [patterns, setPatterns] = useState<WinningPatterns | null>(null);
@@ -75,7 +80,7 @@ export const useAITradingIntelligence = () => {
   const lastAnalysisRef = useRef<Map<string, number>>(new Map());
 
   // 📊 Buscar histórico de trades do Bybit
-  const fetchBybitHistory = useCallback(async (): Promise<any[]> => {
+  const fetchBybitHistory = useCallback(async (): Promise<BybitClosedPnlRecord[]> => {
     try {
       const { data, error } = await supabase.functions.invoke('bybit-trading', {
         body: {

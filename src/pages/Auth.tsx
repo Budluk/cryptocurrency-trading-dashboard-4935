@@ -71,10 +71,14 @@ const Auth = () => {
         });
         setMode("signin");
       }
-    } catch (err: any) {
+    } catch (err) {
+      const message =
+        err !== null && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+          ? err.message
+          : undefined;
       toast({
         title: "Erro",
-        description: err?.message ?? "Não foi possível processar.",
+        description: message ?? "Não foi possível processar.",
         variant: "destructive",
       });
     } finally {

@@ -40,4 +40,5 @@ const Toggle = React.forwardRef<
 
 Toggle.displayName = TogglePrimitive.Root.displayName
 
+// eslint-disable-next-line react-refresh/only-export-components -- toggleVariants é helper estável gerado pelo shadcn/ui; movê-lo exigiria alterar consumidores fora do escopo.
 export { Toggle, toggleVariants }

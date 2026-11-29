@@ -37,6 +37,26 @@ interface HourlyPerformance {
   winRate: number;
 }
 
+// Campos de lot size retornados pela Bybit (podem vir como string ou número).
+interface LotSizeFilter {
+  minOrderQty?: string | number;
+  qtyStep?: string | number;
+  maxOrderQty?: string | number;
+}
+
+interface TradingInstrument {
+  lotSizeFilter?: LotSizeFilter | null;
+}
+
+// Kline da Bybit: índices 1/2/3/4 são open/high/low/close.
+interface BybitKline {
+  [index: number]: string | number;
+}
+
+interface ArmedAssetTicker {
+  lastPrice: string | number;
+}
+
 // 🎯 CONFIGURAÇÕES PARA $0.20 MÍNIMO
 const MIN_PROFIT_TARGET = 0.20; // $0.20 mínimo por trade
 const MIN_RR_RATIO = 2.5; // 1:2.5 risco/recompensa
@@ -176,7 +196,7 @@ export const useArmedOrders = () => {
     srLevel: SupportResistance,
     currentPrice: number,
     leverage: number,
-    instrument: any
+    instrument: TradingInstrument
   ): Promise<ArmedOrder | null> => {
     // Determinar lado baseado no tipo de S/R
     // Suporte = comprar quando preço chega, Resistência = vender quando preço chega
@@ -209,9 +229,9 @@ export const useArmedOrders = () => {
     
     // Calcular qty para $0.20 mínimo
     const lotSizeFilter = instrument.lotSizeFilter || {};
-    const minOrderQty = parseFloat(lotSizeFilter.minOrderQty || '0.01');
-    const qtyStep = parseFloat(lotSizeFilter.qtyStep || '0.01');
-    const maxOrderQty = parseFloat(lotSizeFilter.maxOrderQty || '999999');
+    const minOrderQty = parseFloat(String(lotSizeFilter.minOrderQty || '0.01'));
+    const qtyStep = parseFloat(String(lotSizeFilter.qtyStep || '0.01'));
+    const maxOrderQty = parseFloat(String(lotSizeFilter.maxOrderQty || '999999'));
     
     const { qty, expectedProfit } = calculateQtyForMinProfit(
       entryPrice, takeProfit, leverage, minOrderQty, qtyStep, maxOrderQty
@@ -482,11 +502,11 @@ export const useArmedOrders = () => {
       }
       
       // Converter klines para formato de candles
-      const candles = data.data.list.map((k: any) => ({
-        high: parseFloat(k[2]),
-        low: parseFloat(k[3]),
-        open: parseFloat(k[1]),
-        close: parseFloat(k[4])
+      const candles = data.data.list.map((k: BybitKline) => ({
+        high: parseFloat(String(k[2])),
+        low: parseFloat(String(k[3])),
+        open: parseFloat(String(k[1])),
+        close: parseFloat(String(k[4]))
       })).reverse(); // Mais antigo primeiro
       
       const levels = await detectSupportResistance(symbol, candles);
@@ -511,14 +531,14 @@ export const useArmedOrders = () => {
 
   // 🎯 Verificar e armar ordens próximas de S/R
   const checkAndArmOrders = useCallback(async (
-    assets: { symbol: string; ticker: any; instrument: any }[],
+    assets: { symbol: string; ticker: ArmedAssetTicker; instrument: TradingInstrument }[],
     leverage: number
   ): Promise<ArmedOrder[]> => {
     const newArmedOrders: ArmedOrder[] = [];
     
     for (const asset of assets.slice(0, 5)) { // Top 5 ativos
       const { symbol, ticker, instrument } = asset;
-      const currentPrice = parseFloat(ticker.lastPrice);
+      const currentPrice = parseFloat(String(ticker.lastPrice));
       
       // Atualizar S/R
       const levels = await updateSRLevels(symbol);
@@ -596,7 +616,7 @@ export const useArmedOrders = () => {
   // Carregar análise inicial
   useEffect(() => {
     analyzeHourlyPerformance();
-  }, []);
+  }, [analyzeHourlyPerformance]);
 
   return {
     // Estado

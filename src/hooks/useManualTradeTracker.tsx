@@ -211,7 +211,7 @@ export const useManualTradeTracker = (
         ? data.data 
         : (data.data?.list || []);
       
-      const activePositions = positions.filter((p: any) => parseFloat(p.size || '0') > 0);
+      const activePositions = positions.filter((p: BybitPosition) => parseFloat(p.size || '0') > 0);
       
       await detectManualTrades(activePositions);
     } catch (err) {

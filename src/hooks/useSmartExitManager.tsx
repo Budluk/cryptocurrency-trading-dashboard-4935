@@ -61,7 +61,7 @@ export function useSmartExitManager() {
   }, []);
 
   // v12: Trailing config adaptativo — breakeven rápido em 0.25%
-  const getAdaptiveTrailingConfig = useCallback((volatility: number, _mlConfig: any, profitPct?: number): TrailingStopConfig => {
+  const getAdaptiveTrailingConfig = useCallback((volatility: number, _mlConfig: unknown, profitPct?: number): TrailingStopConfig => {
     let baseConfig: TrailingStopConfig;
 
     // v12: breakeven mais cedo (0.25%), trailing ativa mais cedo
@@ -85,7 +85,7 @@ export function useSmartExitManager() {
   // v12: SAÍDAS PARCIAIS EM 3 NÍVEIS
   // Protege lucro mais cedo sem cortar potencial
   // ============================================================
-  const getPartialExitConfig = useCallback((_mlConfig: any): PartialExitConfig => {
+  const getPartialExitConfig = useCallback((_mlConfig: unknown): PartialExitConfig => {
     return {
       levels: [
         { pct: 0.35, size: 0.30 }, // Nível 1: 30% da posição a 0.35% lucro
@@ -364,7 +364,7 @@ export function useSmartExitManager() {
   // Processar todas as posições abertas
   const processOpenPositions = useCallback(async (
     positions: PositionData[],
-    mlConfig: any,
+    mlConfig: unknown,
     volatilityMap: Map<string, number>,
     options?: { enablePartialExit?: boolean; openedAtMap?: Map<string, string> }
   ) => {

@@ -3,6 +3,68 @@ import { supabase } from '@/integrations/supabase/client';
 import { getUserId } from '@/lib/anonymousUser';
 import { useToast } from './use-toast';
 
+// Sincronizar ML a cada 10 minutos (antes era 30) para reagir ao mercado
+const SYNC_INTERVAL = 10 * 60 * 1000;
+
+interface LiveMarketData {
+  btcVolatility?: number;
+  btcTrend?: string;
+  marketSentiment?: string;
+  liveRegime?: string;
+  avgMarketVolatility?: number;
+  topMovers?: unknown[];
+  lastUpdate?: string;
+  liveAdjustments?: unknown;
+}
+
+interface LossMitigation {
+  avoidHighLeverage?: boolean;
+  dangerousSymbols?: string[];
+  dangerousHours?: number[];
+  maxConsecutiveLosses?: number;
+}
+
+interface LossPatternsData {
+  mitigation?: LossMitigation;
+  [field: string]: unknown;
+}
+
+interface PositionSizingData {
+  basePercent: number;
+  afterWinStreak: number;
+  afterLossStreak: number;
+  highConfidence: number;
+}
+
+interface DynamicStopData {
+  base?: number;
+  afterWinStreak?: number;
+  afterLossStreak?: number;
+  [field: string]: number | undefined;
+}
+
+interface BestHourEntry {
+  hour?: number;
+}
+
+type BestHour = number | BestHourEntry;
+
+// Formato esperado para o JSON de padrões salvo pelo edge function de ML.
+interface MLPatternData {
+  liveMarketData?: LiveMarketData;
+  symbolsToFocus?: string[];
+  symbolsToAvoid?: string[];
+  bestHours?: BestHour[];
+  hoursToAvoid?: number[];
+  dynamicStops?: DynamicStopData;
+  dynamicTP?: DynamicStopData;
+  marketRegime?: unknown;
+  lossPatterns?: LossPatternsData;
+  positionSizing?: Partial<PositionSizingData>;
+  criticalWarnings?: unknown[];
+  insights?: unknown[];
+}
+
 /**
  * 🔄 Hook para sincronizar automaticamente o ML com histórico da Bybit
  * Aprende continuamente com seus trades (especialmente os ganhadores!)
@@ -12,9 +74,6 @@ export const useAutoMLSync = (isTestnet: boolean = false, enabled: boolean = tru
   const lastSyncRef = useRef<number>(0);
   const isSyncingRef = useRef<boolean>(false);
   const syncIntervalRef = useRef<NodeJS.Timeout | null>(null);
-  
-  // Sincronizar ML a cada 10 minutos (antes era 30) para reagir ao mercado
-  const SYNC_INTERVAL = 10 * 60 * 1000;
   
   // 🔄 Sincronizar com histórico da Bybit e retreinar ML
   const syncMLWithBybit = useCallback(async (showToast: boolean = false) => {
@@ -81,7 +140,7 @@ export const useAutoMLSync = (isTestnet: boolean = false, enabled: boolean = tru
       }
       
       return null;
-    } catch (error: any) {
+    } catch (error) {
       console.error('❌ Erro na sincronização ML:', error);
       return null;
     } finally {
@@ -102,7 +161,7 @@ export const useAutoMLSync = (isTestnet: boolean = false, enabled: boolean = tru
       
       if (error || !data) return null;
       
-      const patterns = (data.optimal_patterns as any) || {};
+      const patterns = (data.optimal_patterns as MLPatternData | null) || {};
       const liveData = patterns.liveMarketData || {};
       
       return {
@@ -131,7 +190,7 @@ export const useAutoMLSync = (isTestnet: boolean = false, enabled: boolean = tru
         worstSymbols: patterns.symbolsToAvoid || [],
         
         // Horários
-        bestHours: patterns.bestHours?.map((h: any) => h.hour || h) || [],
+        bestHours: patterns.bestHours?.map(h => (typeof h === 'number' ? h : h.hour || h) as number) || [],
         worstHours: patterns.hoursToAvoid || [],
         
         // Stops dinâmicos (com ajuste ao vivo)
@@ -157,12 +216,14 @@ export const useAutoMLSync = (isTestnet: boolean = false, enabled: boolean = tru
     }
   }, []);
 
+  type MLRecommendations = NonNullable<Awaited<ReturnType<typeof getMLRecommendations>>>;
+
   // 🚫 Verificar se trade deve ser bloqueado
   const shouldBlockTrade = useCallback(async (
     symbol: string,
     side: string,
     leverage: number
-  ): Promise<{ blocked: boolean; reason: string; recommendations?: any }> => {
+  ): Promise<{ blocked: boolean; reason: string; recommendations?: MLRecommendations }> => {
     try {
       const recommendations = await getMLRecommendations();
       

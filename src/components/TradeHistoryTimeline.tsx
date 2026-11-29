@@ -96,7 +96,7 @@ export const TradeHistoryTimeline = memo(() => {
           </CardTitle>
           
           <div className="flex items-center gap-2">
-            <Select value={period} onValueChange={(v: any) => setPeriod(v)}>
+            <Select value={period} onValueChange={(v) => setPeriod(v as 'today' | '7d' | '30d')}>
               <SelectTrigger className="w-24 h-8 text-xs">
                 <Calendar className="h-3 w-3 mr-1" />
                 <SelectValue />
@@ -108,7 +108,7 @@ export const TradeHistoryTimeline = memo(() => {
               </SelectContent>
             </Select>
 
-            <Select value={filter} onValueChange={(v: any) => setFilter(v)}>
+            <Select value={filter} onValueChange={(v) => setFilter(v as 'all' | 'wins' | 'losses')}>
               <SelectTrigger className="w-24 h-8 text-xs">
                 <Filter className="h-3 w-3 mr-1" />
                 <SelectValue />

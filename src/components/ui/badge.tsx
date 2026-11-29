@@ -33,4 +33,5 @@ function Badge({ className, variant, ...props }: BadgeProps) {
   )
 }
 
+// eslint-disable-next-line react-refresh/only-export-components -- badgeVariants é helper estável gerado pelo shadcn/ui; movê-lo exigiria alterar consumidores fora do escopo.
 export { Badge, badgeVariants }

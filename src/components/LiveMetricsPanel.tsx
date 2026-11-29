@@ -100,10 +100,14 @@ export const LiveMetricsPanel = memo(() => {
     const avgDurationMins = Math.round(avgDurationMs / 60000);
 
     // Best and worst trades today
-    const bestTrade = closedToday.reduce((best, p) => 
-      (p.realized_pnl || 0) > (best?.realized_pnl || -Infinity) ? p : best, null as any);
-    const worstTrade = closedToday.reduce((worst, p) => 
-      (p.realized_pnl || 0) < (worst?.realized_pnl || Infinity) ? p : worst, null as any);
+    const bestTrade = closedToday.reduce<(typeof closedToday)[number] | null>(
+      (best, p) => (p.realized_pnl || 0) > (best?.realized_pnl || -Infinity) ? p : best,
+      null,
+    );
+    const worstTrade = closedToday.reduce<(typeof closedToday)[number] | null>(
+      (worst, p) => (p.realized_pnl || 0) < (worst?.realized_pnl || Infinity) ? p : worst,
+      null,
+    );
 
     // Most traded symbol
     const symbolCounts = closedToday.reduce((acc, p) => {

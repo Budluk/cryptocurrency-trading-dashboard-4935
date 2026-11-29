@@ -26,7 +26,9 @@ interface Props {
   onOpenChange: (v: boolean) => void;
 }
 
-const FIELDS: Array<{ key: keyof RiskPresetModifier; label: string; step: number; hint: string }> = [
+type ModifierFieldKey = Exclude<keyof RiskPresetModifier, 'label' | 'description'>;
+
+const FIELDS: Array<{ key: ModifierFieldKey; label: string; step: number; hint: string }> = [
   { key: 'confidenceDelta',  label: 'Δ Confiança (%)',     step: 1,    hint: 'Somado à confiança mínima' },
   { key: 'scoreDelta',       label: 'Δ Score',             step: 1,    hint: 'Somado ao score mínimo' },
   { key: 'leverageMult',     label: '× Leverage',          step: 0.05, hint: 'Multiplica leverage máxima' },
@@ -43,7 +45,7 @@ export const RiskPresetEditor = ({ preset, open, onOpenChange }: Props) => {
   const isCustomized = useMemo(() => {
     const ov = getPresetOverrides()[preset];
     return ov && Object.keys(ov).length > 0;
-  }, [preset, open]);
+  }, [preset]);
 
   useEffect(() => {
     if (open) setMod(getEffectiveModifier(preset));
@@ -60,8 +62,8 @@ export const RiskPresetEditor = ({ preset, open, onOpenChange }: Props) => {
     if (!validation.valid) return;
     // Salva apenas campos que diferem do base
     const diff: Partial<RiskPresetModifier> = {};
-    (Object.keys(mod) as (keyof RiskPresetModifier)[]).forEach(k => {
-      if (typeof mod[k] === 'number' && mod[k] !== (base as any)[k]) (diff as any)[k] = mod[k];
+    (Object.keys(mod) as ModifierFieldKey[]).forEach(k => {
+      if (mod[k] !== base[k]) diff[k] = mod[k];
     });
     setPresetOverride(preset, Object.keys(diff).length ? diff : null);
     onOpenChange(false);
@@ -92,8 +94,8 @@ export const RiskPresetEditor = ({ preset, open, onOpenChange }: Props) => {
             {/* Modificadores */}
             <div className="grid grid-cols-2 gap-3">
               {FIELDS.map(f => {
-                const baseVal = (base as any)[f.key];
-                const cur = (mod as any)[f.key];
+                const baseVal = base[f.key];
+                const cur = mod[f.key];
                 const changed = baseVal !== cur;
                 return (
                   <div key={f.key} className="space-y-1">

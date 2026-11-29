@@ -17,6 +17,34 @@ interface TrainingStatus {
   details: string;
 }
 
+interface OptimalPatterns {
+  dynamicStops?: {
+    lowVolatility?: number;
+    mediumVolatility?: number;
+    highVolatility?: number;
+  };
+  dynamicTP?: {
+    lowVolatility?: number;
+    mediumVolatility?: number;
+    highVolatility?: number;
+  };
+  learningMetrics?: {
+    stopsTooTight?: number;
+    stoppedOutRate?: number;
+    avgDrawdownBeforeWin?: number;
+    profitFactor?: number;
+  };
+  insights?: string[];
+  dataSource?: {
+    bybitTrades?: number;
+    internalTrades?: number;
+    totalAnalyzed?: number;
+  };
+  riskRewardRatio?: number;
+  bestHours?: number[];
+  recommendations?: string;
+}
+
 function MLAdaptiveSettings() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [trainingStatus, setTrainingStatus] = useState<TrainingStatus | null>(null);
@@ -154,7 +182,7 @@ function MLAdaptiveSettings() {
     return <Badge variant="secondary">Baixa</Badge>;
   };
 
-  const patterns = mlConfig?.optimal_patterns as any;
+  const patterns = mlConfig?.optimal_patterns as OptimalPatterns | null;
   const dynamicStops = patterns?.dynamicStops;
   const dynamicTP = patterns?.dynamicTP;
   const learningMetrics = patterns?.learningMetrics;

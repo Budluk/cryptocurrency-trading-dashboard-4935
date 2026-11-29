@@ -116,6 +116,7 @@ NavigationMenuIndicator.displayName =
   NavigationMenuPrimitive.Indicator.displayName
 
 export {
+  // eslint-disable-next-line react-refresh/only-export-components -- navigationMenuTriggerStyle é helper estável gerado pelo shadcn/ui; movê-lo exigiria alterar consumidores fora do escopo.
   navigationMenuTriggerStyle,
   NavigationMenu,
   NavigationMenuList,
