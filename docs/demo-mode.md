@@ -70,8 +70,12 @@ para testar o demo.
 - Depois de uma abertura confirmada (`execute_order` executado), o chat mostra um
   card "Operação ao vivo" com velas de 1 minuto da Bybit, atualizadas a cada
   15 segundos. O card é somente leitura: não envia ordens nem altera stops.
-- As linhas mostram entrada, stop, alvo e preço atual; o cabeçalho traz lado e
-  R:R. Quando a entrada não está no payload da ordem, ela é sinalizada como
-  estimada e o PnL fica oculto para não sugerir precisão falsa.
+- As linhas mostram entrada, stop, alvo e preço atual; o cabeçalho traz lado,
+  estado da posição e R:R. O card também exibe regime (EMA 8/21), RVOL e ATR
+  calculados das próprias velas, além do volume em cada candle.
+- A cada atualização o card consulta `get_positions` somente leitura: quando a
+  posição existe, usa `avgPrice`, `markPrice`, `size` e `leverage` reais da
+  Bybit. Se não houver posição confirmada nem entrada no payload, a entrada é
+  sinalizada como estimada e o PnL fica oculto para não sugerir precisão falsa.
 - O card desaparece quando o chat registra um `execute_close` executado para o
   mesmo símbolo.

@@ -3,10 +3,19 @@ import { ExternalLink, Radio } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { invokeBybit } from "@/lib/invokeBybit";
-import { parseTradeCandles, type TradeCandle } from "@/lib/tradeChart";
-import { calculateTradePnlPercent, type PnlSide } from "@/lib/tradePnl";
+import {
+  buildTradeChartStats,
+  parseOpenPosition,
+  parseTradeCandles,
+  type TradePositionSnapshot,
+} from "@/lib/tradeChart";
+import { calculateTradePnl, calculateTradePnlPercent, type PnlSide } from "@/lib/tradePnl";
 
 interface KlineResponse {
+  list?: unknown;
+}
+
+interface PositionResponse {
   list?: unknown;
 }
 
@@ -23,11 +32,16 @@ export interface TradeLiveChartProps {
 
 const REFRESH_MS = 15_000;
 const VIEW_W = 320;
-const VIEW_H = 158;
+const VIEW_H = 190;
 const PAD_L = 4;
 const PAD_R = 54;
 const PAD_T = 8;
 const PAD_B = 18;
+const VOLUME_H = 28;
+const VOLUME_GAP = 6;
+const PRICE_H = VIEW_H - PAD_T - PAD_B - VOLUME_H - VOLUME_GAP;
+const VOLUME_TOP = PAD_T + PRICE_H + VOLUME_GAP;
+const VOLUME_BOTTOM = VIEW_H - PAD_B;
 const DEFAULT_RR = 2.5;
 
 function isBuySide(side: string): boolean {
@@ -37,6 +51,18 @@ function isBuySide(side: string): boolean {
 function formatPrice(value: number | undefined): string {
   if (value === undefined || !Number.isFinite(value) || value <= 0) return "—";
   return value.toLocaleString("pt-BR", { maximumFractionDigits: 2, minimumFractionDigits: 2 });
+}
+
+function formatRatio(value: number | null): string {
+  return value === null || !Number.isFinite(value) ? "—" : `${value.toFixed(1)}x`;
+}
+
+function formatPercent(value: number | null): string {
+  return value === null || !Number.isFinite(value) ? "—" : `${value.toFixed(2)}%`;
+}
+
+function formatTime(value: Date | null): string {
+  return value ? value.toLocaleTimeString("pt-BR", { hour12: false }) : "—";
 }
 
 export function TradeLiveChart({
@@ -49,25 +75,37 @@ export function TradeLiveChart({
   qty,
   leverage,
 }: TradeLiveChartProps) {
-  const [candles, setCandles] = useState<TradeCandle[]>([]);
+  const [candles, setCandles] = useState<ReturnType<typeof parseTradeCandles>>([]);
+  const [position, setPosition] = useState<TradePositionSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [positionError, setPositionError] = useState<string | null>(null);
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
     const refresh = async () => {
-      const response = await invokeBybit<KlineResponse>("get_klines", {
-        symbol,
-        interval: "1",
-        limit: 40,
-      });
+      const [klines, positions] = await Promise.allSettled([
+        invokeBybit<KlineResponse>("get_klines", { symbol, interval: "1", limit: 40 }),
+        invokeBybit<PositionResponse>("get_positions", { category: "linear", settleCoin: "USDT" }),
+      ]);
       if (cancelled) return;
-      if (response.success) {
-        setCandles(parseTradeCandles(response.data?.list));
+
+      if (klines.status === "fulfilled" && klines.value.success) {
+        setCandles(parseTradeCandles(klines.value.data?.list));
         setError(null);
       } else {
-        setError(response.error ?? "Não foi possível carregar as velas.");
+        setError(klines.status === "fulfilled" ? klines.value.error ?? "Falha ao ler velas." : "Falha ao ler velas.");
       }
+
+      if (positions.status === "fulfilled" && positions.value.success) {
+        setPosition(parseOpenPosition(positions.value.data, symbol));
+        setPositionError(null);
+      } else {
+        setPositionError(positions.status === "fulfilled" ? positions.value.error ?? "Posição não confirmada." : "Posição não confirmada.");
+      }
+
+      setUpdatedAt(new Date());
       setLoading(false);
     };
     void refresh();
@@ -75,16 +113,22 @@ export function TradeLiveChart({
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [symbol]);
 
-  const current = candles[candles.length - 1]?.close ?? 0;
-  const entryPrice = entry && entry > 0 ? entry : current;
+  const lastClose = candles[candles.length - 1]?.close ?? 0;
+  const resolvedSide = position?.side ?? side;
+  const current = position?.mark ?? lastClose;
+  const entryPrice = position?.entry ?? (entry !== undefined && entry > 0 ? entry : current);
+  const resolvedEstimated = !position?.entry && (entryEstimated || entry === undefined || entry <= 0);
   const stop = stopLoss && stopLoss > 0 ? stopLoss : undefined;
+  const resolvedQty = position?.qty ?? qty;
+  const resolvedLeverage = position?.leverage ?? leverage;
+  const stats = useMemo(() => buildTradeChartStats(candles), [candles]);
 
   const levels = useMemo(() => {
-    const buy = isBuySide(side);
+    const buy = isBuySide(resolvedSide);
     const suggestedTarget = !takeProfit && stop && entryPrice > 0
       ? entryPrice + (buy ? 1 : -1) * Math.abs(entryPrice - stop) * DEFAULT_RR
       : takeProfit;
-    const values = candles.flatMap((c) => [c.high, c.low]);
+    const values = candles.flatMap((candle) => [candle.high, candle.low]);
     if (entryPrice > 0) values.push(entryPrice);
     if (current > 0) values.push(current);
     if (stop) values.push(stop);
@@ -98,23 +142,27 @@ export function TradeLiveChart({
       max: highest + span * 0.08,
       target: suggestedTarget && suggestedTarget > 0 ? suggestedTarget : undefined,
     };
-  }, [candles, current, entryPrice, side, stop, takeProfit]);
+  }, [candles, current, entryPrice, resolvedSide, stop, takeProfit]);
 
   const rr = levels?.target && stop && entryPrice > 0
     ? Math.abs(levels.target - entryPrice) / Math.abs(entryPrice - stop)
     : null;
-  const pnlPct = entryPrice > 0 && current > 0
-    ? calculateTradePnlPercent(side as PnlSide, entryPrice, current, leverage ?? 1)
-    : 0;
+  const pnlPct = !resolvedEstimated && entryPrice > 0 && current > 0
+    ? calculateTradePnlPercent(resolvedSide as PnlSide, entryPrice, current, resolvedLeverage ?? 1)
+    : null;
+  const pnlAbs = resolvedQty !== undefined && resolvedQty > 0 && !resolvedEstimated
+    ? calculateTradePnl(resolvedSide as PnlSide, entryPrice, current, resolvedQty)
+    : null;
+
   const plotW = VIEW_W - PAD_L - PAD_R;
-  const plotH = VIEW_H - PAD_T - PAD_B;
   const toY = (price: number) => levels
-    ? PAD_T + ((levels.max - price) / (levels.max - levels.min)) * plotH
+    ? PAD_T + ((levels.max - price) / (levels.max - levels.min)) * PRICE_H
     : 0;
   const toX = (index: number) => candles.length > 1
     ? PAD_L + (index + 0.5) * (plotW / candles.length)
     : PAD_L + plotW / 2;
   const candleW = Math.max(2, Math.min(8, (plotW / Math.max(candles.length, 1)) * 0.62));
+  const maxVolume = Math.max(...candles.map((candle) => candle.volume), 1);
   const lines = [
     { price: stop, color: "#f87171", label: "STOP" },
     { price: levels?.target, color: "#34d399", label: "ALVO" },
@@ -132,8 +180,11 @@ export function TradeLiveChart({
           Operação ao vivo · {symbol}
         </span>
         <span className="flex items-center gap-1">
-          <Badge variant={isBuySide(side) ? "default" : "secondary"} className="text-[10px]">{side}</Badge>
-          {rr !== null && <Badge variant="outline" className="text-[10px]">{entryEstimated ? "R:R ~" : "R:R "}{rr.toFixed(1)}</Badge>}
+          <Badge variant={position ? "default" : "outline"} className="text-[10px]" title={positionError ?? undefined}>
+            {position ? "Posição aberta" : "Plano confirmado"}
+          </Badge>
+          <Badge variant={isBuySide(resolvedSide) ? "default" : "secondary"} className="text-[10px]">{resolvedSide}</Badge>
+          {rr !== null && <Badge variant="outline" className="text-[10px]">{resolvedEstimated ? "R:R ~" : "R:R "}{rr.toFixed(1)}</Badge>}
         </span>
       </div>
 
@@ -143,7 +194,7 @@ export function TradeLiveChart({
         </p>
       ) : (
         <svg viewBox={`0 0 ${VIEW_W} ${VIEW_H}`} className="h-auto w-full" role="img"
-          aria-label={`Gráfico de ${symbol} com entrada ${entryEstimated ? "estimada " : ""}${formatPrice(entryPrice)}, stop ${formatPrice(stop)} e alvo ${formatPrice(levels?.target)}`}>
+          aria-label={`Gráfico de ${symbol}, regime ${stats?.regime ?? "indefinido"}, entrada ${resolvedEstimated ? "estimada " : ""}${formatPrice(entryPrice)}, stop ${formatPrice(stop)} e alvo ${formatPrice(levels?.target)}`}>
           {levels && lines.map((line) => (
             <g key={line.label}>
               <line x1={PAD_L} x2={PAD_L + plotW} y1={toY(line.price)} y2={toY(line.price)}
@@ -158,8 +209,11 @@ export function TradeLiveChart({
             const color = rising ? "#34d399" : "#f87171";
             const bodyTop = toY(Math.max(candle.open, candle.close));
             const bodyBottom = toY(Math.min(candle.open, candle.close));
+            const volumeHeight = (candle.volume / maxVolume) * (VOLUME_BOTTOM - VOLUME_TOP);
             return (
               <g key={`${candle.time}-${index}`}>
+                <rect x={toX(index) - candleW / 2} y={VOLUME_BOTTOM - volumeHeight} width={candleW}
+                  height={Math.max(0.5, volumeHeight)} fill={color} opacity={0.22} />
                 <line x1={toX(index)} x2={toX(index)} y1={toY(candle.high)} y2={toY(candle.low)}
                   stroke={color} strokeWidth={1} />
                 <rect x={toX(index) - candleW / 2} y={bodyTop} width={candleW}
@@ -175,21 +229,36 @@ export function TradeLiveChart({
         </svg>
       )}
 
+      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+        <Badge variant="outline" className="text-[10px]">Regime {stats?.regime ?? "—"}</Badge>
+        {stats?.rvol !== null && stats?.rvol !== undefined && (
+          <Badge variant={stats.rvol >= 1.5 ? "default" : "outline"} className="text-[10px]">
+            RVOL {formatRatio(stats.rvol)}
+          </Badge>
+        )}
+        {stats?.atrPct !== null && stats?.atrPct !== undefined && (
+          <Badge variant="outline" className="text-[10px]">ATR {formatPercent(stats.atrPct)}</Badge>
+        )}
+      </div>
+
       <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-        <span>Entrada{entryEstimated ? " (estim.)" : ""}: <strong className="text-foreground">{formatPrice(entryPrice)}</strong></span>
+        <span>Entrada{resolvedEstimated ? " (estim.)" : ""}: <strong className="text-foreground">{formatPrice(entryPrice)}</strong></span>
         <span>Stop: <strong className="text-foreground">{formatPrice(stop)}</strong></span>
         <span>Alvo: <strong className="text-foreground">{formatPrice(levels?.target)}</strong></span>
-        <span>Qtd: <strong className="text-foreground">{qty ?? "—"}</strong></span>
+        <span>Qtd: <strong className="text-foreground">{resolvedQty ?? "—"}</strong></span>
       </div>
 
       <div className="flex items-center justify-between gap-2">
-        {entryEstimated ? (
-          <span className="text-xs font-semibold text-muted-foreground">PnL — (entrada estimada)</span>
-        ) : (
-          <span className={`text-xs font-semibold ${pnlPct >= 0 ? "text-emerald-500" : "text-destructive"}`}>
-            PnL {pnlPct >= 0 ? "+" : ""}{pnlPct.toFixed(2)}%{leverage ? ` · ${leverage}x` : ""}
-          </span>
-        )}
+        <div className="min-w-0">
+          {pnlPct === null ? (
+            <span className="text-xs font-semibold text-muted-foreground">PnL — (entrada estimada)</span>
+          ) : (
+            <span className={`text-xs font-semibold ${pnlPct >= 0 ? "text-emerald-500" : "text-destructive"}`}>
+              PnL {pnlPct >= 0 ? "+" : ""}{pnlPct.toFixed(2)}%{pnlAbs !== null ? ` · ${pnlAbs >= 0 ? "+" : ""}${pnlAbs.toFixed(2)} USDT` : ""}{resolvedLeverage ? ` · ${resolvedLeverage}x` : ""}
+            </span>
+          )}
+          <span className="block text-[10px] text-muted-foreground">Atualizado {formatTime(updatedAt)}</span>
+        </div>
         <Button asChild variant="ghost" size="sm" className="h-7 px-2 text-[11px]">
           <a href={`https://www.bybit.com/trade/usdt/${encodeURIComponent(symbol)}`}
             target="_blank" rel="noopener noreferrer">
