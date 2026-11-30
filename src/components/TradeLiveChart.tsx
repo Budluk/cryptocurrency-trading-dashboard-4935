@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
-import { ExternalLink, Radio } from "lucide-react";
+import { useEffect, useMemo, useState, type PointerEvent } from "react";
+import { Check, Copy, ExternalLink, Radio } from "lucide-react";
+import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { invokeBybit } from "@/lib/invokeBybit";
@@ -31,6 +32,12 @@ export interface TradeLiveChartProps {
 }
 
 const REFRESH_MS = 15_000;
+const INTERVALS = [
+  { value: "1", label: "1m" },
+  { value: "5", label: "5m" },
+  { value: "15", label: "15m" },
+] as const;
+type ChartInterval = (typeof INTERVALS)[number]["value"];
 const VIEW_W = 320;
 const VIEW_H = 190;
 const PAD_L = 4;
@@ -65,6 +72,11 @@ function formatTime(value: Date | null): string {
   return value ? value.toLocaleTimeString("pt-BR", { hour12: false }) : "—";
 }
 
+function formatClock(time: number): string {
+  if (!Number.isFinite(time)) return "—";
+  return new Date(time).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
 export function TradeLiveChart({
   symbol,
   side,
@@ -75,18 +87,29 @@ export function TradeLiveChart({
   qty,
   leverage,
 }: TradeLiveChartProps) {
+  const [interval, setInterval] = useState<ChartInterval>("1");
   const [candles, setCandles] = useState<ReturnType<typeof parseTradeCandles>>([]);
   const [position, setPosition] = useState<TradePositionSnapshot | null>(null);
+  const [everOpened, setEverOpened] = useState(false);
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [positionError, setPositionError] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [loading, setLoading] = useState(true);
 
+  useEffect(() => { setHoverIndex(null); }, [interval, symbol]);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
   useEffect(() => {
     let cancelled = false;
     const refresh = async () => {
       const [klines, positions] = await Promise.allSettled([
-        invokeBybit<KlineResponse>("get_klines", { symbol, interval: "1", limit: 40 }),
+        invokeBybit<KlineResponse>("get_klines", { symbol, interval, limit: 40 }),
         invokeBybit<PositionResponse>("get_positions", { category: "linear", settleCoin: "USDT" }),
       ]);
       if (cancelled) return;
@@ -99,7 +122,9 @@ export function TradeLiveChart({
       }
 
       if (positions.status === "fulfilled" && positions.value.success) {
-        setPosition(parseOpenPosition(positions.value.data, symbol));
+        const found = parseOpenPosition(positions.value.data, symbol);
+        setPosition(found);
+        if (found) setEverOpened(true);
         setPositionError(null);
       } else {
         setPositionError(positions.status === "fulfilled" ? positions.value.error ?? "Posição não confirmada." : "Posição não confirmada.");
@@ -111,7 +136,7 @@ export function TradeLiveChart({
     void refresh();
     const timer = window.setInterval(() => { void refresh(); }, REFRESH_MS);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [symbol]);
+  }, [symbol, interval]);
 
   const lastClose = candles[candles.length - 1]?.close ?? 0;
   const resolvedSide = position?.side ?? side;
@@ -153,6 +178,9 @@ export function TradeLiveChart({
   const pnlAbs = resolvedQty !== undefined && resolvedQty > 0 && !resolvedEstimated
     ? calculateTradePnl(resolvedSide as PnlSide, entryPrice, current, resolvedQty)
     : null;
+  const distanceStop = stop && entryPrice > 0 ? Math.abs(stop - entryPrice) / entryPrice * 100 : null;
+  const distanceTarget = levels?.target && entryPrice > 0 ? Math.abs(levels.target - entryPrice) / entryPrice * 100 : null;
+  const riskUsd = stop && resolvedQty !== undefined && entryPrice > 0 ? Math.abs(entryPrice - stop) * resolvedQty : null;
 
   const plotW = VIEW_W - PAD_L - PAD_R;
   const toY = (price: number) => levels
@@ -163,6 +191,7 @@ export function TradeLiveChart({
     : PAD_L + plotW / 2;
   const candleW = Math.max(2, Math.min(8, (plotW / Math.max(candles.length, 1)) * 0.62));
   const maxVolume = Math.max(...candles.map((candle) => candle.volume), 1);
+  const hovered = hoverIndex !== null ? candles[hoverIndex] ?? null : null;
   const lines = [
     { price: stop, color: "#f87171", label: "STOP" },
     { price: levels?.target, color: "#34d399", label: "ALVO" },
@@ -171,6 +200,44 @@ export function TradeLiveChart({
   ].filter((line): line is { price: number; color: string; label: string } =>
     line.price !== undefined && line.price > 0,
   );
+
+  const onPointerMove = (event: PointerEvent<SVGSVGElement>) => {
+    if (!candles.length) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const viewX = ((event.clientX - rect.left) / rect.width) * VIEW_W;
+    const step = plotW / candles.length;
+    const index = Math.round((viewX - PAD_L) / step - 0.5);
+    setHoverIndex(Math.max(0, Math.min(candles.length - 1, index)));
+  };
+
+  const copySummary = async () => {
+    const ficha = [
+      `${symbol} · ${resolvedSide}`,
+      `Regime: ${stats?.regime ?? "—"}`,
+      `Entrada: ${formatPrice(entryPrice)}${resolvedEstimated ? " (estimada)" : ""}`,
+      `Stop: ${formatPrice(stop)}`,
+      `Alvo: ${formatPrice(levels?.target)}`,
+      `R:R: ${rr !== null ? rr.toFixed(1) : "—"}`,
+      `Qtd: ${resolvedQty ?? "—"}`,
+      `RVOL: ${formatRatio(stats?.rvol ?? null)} · ATR: ${formatPercent(stats?.atrPct ?? null)}`,
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(ficha);
+      setCopied(true);
+    } catch {
+      toast.error("Não foi possível copiar a ficha da operação.");
+    }
+  };
+
+  if (everOpened && !position && !positionError) {
+    return (
+      <div className="mt-3 rounded-xl border border-border/60 bg-card/40 p-3 text-xs text-muted-foreground">
+        <span className="font-semibold text-foreground">Operação encerrada · {symbol}</span>
+        <span className="mt-1 block">A posição não está mais aberta na Bybit.</span>
+      </div>
+    );
+  }
 
   return (
     <div className="mt-3 space-y-2 rounded-xl border border-primary/30 bg-card/40 p-3">
@@ -188,13 +255,29 @@ export function TradeLiveChart({
         </span>
       </div>
 
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[10px] text-muted-foreground">{candles.length} velas · atualizado {formatTime(updatedAt)}</span>
+        <div className="flex gap-1">
+          {INTERVALS.map((item) => (
+            <button key={item.value} type="button" aria-pressed={interval === item.value}
+              onClick={() => setInterval(item.value)}
+              className={`rounded-md border px-1.5 py-0.5 text-[10px] ${interval === item.value
+                ? "border-primary bg-primary/10 text-foreground"
+                : "border-border text-muted-foreground hover:border-primary/50"}`}>
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {error ? (
         <p className="rounded-lg border border-destructive/30 bg-destructive/10 px-2 py-1 text-[11px] text-destructive">
           {error}
         </p>
       ) : (
-        <svg viewBox={`0 0 ${VIEW_W} ${VIEW_H}`} className="h-auto w-full" role="img"
-          aria-label={`Gráfico de ${symbol}, regime ${stats?.regime ?? "indefinido"}, entrada ${resolvedEstimated ? "estimada " : ""}${formatPrice(entryPrice)}, stop ${formatPrice(stop)} e alvo ${formatPrice(levels?.target)}`}>
+        <svg viewBox={`0 0 ${VIEW_W} ${VIEW_H}`} className="h-auto w-full touch-none" role="img"
+          aria-label={`Gráfico de ${symbol}, regime ${stats?.regime ?? "indefinido"}, entrada ${resolvedEstimated ? "estimada " : ""}${formatPrice(entryPrice)}, stop ${formatPrice(stop)} e alvo ${formatPrice(levels?.target)}`}
+          onPointerMove={onPointerMove} onPointerLeave={() => setHoverIndex(null)}>
           {levels && lines.map((line) => (
             <g key={line.label}>
               <line x1={PAD_L} x2={PAD_L + plotW} y1={toY(line.price)} y2={toY(line.price)}
@@ -221,6 +304,23 @@ export function TradeLiveChart({
               </g>
             );
           })}
+          {hovered && hoverIndex !== null && (
+            <g pointerEvents="none">
+              <line x1={toX(hoverIndex)} x2={toX(hoverIndex)} y1={PAD_T} y2={VOLUME_BOTTOM}
+                stroke="#94a3b8" strokeWidth={0.8} strokeDasharray="2 2" />
+              <circle cx={toX(hoverIndex)} cy={toY(hovered.close)} r={2.5} fill="#fbbf24" />
+              <rect x={Math.max(PAD_L, Math.min(toX(hoverIndex) - 58, VIEW_W - PAD_R - 122))} y={PAD_T + 2}
+                width={122} height={34} rx={4} fill="#0f172a" stroke="#334155" opacity={0.96} />
+              <text x={Math.max(PAD_L, Math.min(toX(hoverIndex) - 58, VIEW_W - PAD_R - 122)) + 5} y={PAD_T + 12}
+                fill="#e2e8f0" fontSize={7}>
+                {formatClock(hovered.time)} · V {Math.round(hovered.volume).toLocaleString("pt-BR")}
+              </text>
+              <text x={Math.max(PAD_L, Math.min(toX(hoverIndex) - 58, VIEW_W - PAD_R - 122)) + 5} y={PAD_T + 21}
+                fill="#e2e8f0" fontSize={7}>O {formatPrice(hovered.open)} H {formatPrice(hovered.high)}</text>
+              <text x={Math.max(PAD_L, Math.min(toX(hoverIndex) - 58, VIEW_W - PAD_R - 122)) + 5} y={PAD_T + 30}
+                fill="#e2e8f0" fontSize={7}>L {formatPrice(hovered.low)} C {formatPrice(hovered.close)}</text>
+            </g>
+          )}
           {!candles.length && (
             <text x={VIEW_W / 2} y={VIEW_H / 2} fill="currentColor" fontSize={11} textAnchor="middle">
               {loading ? "Carregando velas..." : "Sem velas disponíveis"}
@@ -246,6 +346,10 @@ export function TradeLiveChart({
         <span>Stop: <strong className="text-foreground">{formatPrice(stop)}</strong></span>
         <span>Alvo: <strong className="text-foreground">{formatPrice(levels?.target)}</strong></span>
         <span>Qtd: <strong className="text-foreground">{resolvedQty ?? "—"}</strong></span>
+        <span>Dist. stop: <strong className="text-foreground">{formatPercent(distanceStop)}</strong></span>
+        <span>Dist. alvo: <strong className="text-foreground">{formatPercent(distanceTarget)}</strong></span>
+        <span>Risco: <strong className="text-foreground">{riskUsd !== null ? `${formatPrice(riskUsd)} USDT` : "—"}</strong></span>
+        <span>Timeframe: <strong className="text-foreground">{interval}m</strong></span>
       </div>
 
       <div className="flex items-center justify-between gap-2">
@@ -257,14 +361,20 @@ export function TradeLiveChart({
               PnL {pnlPct >= 0 ? "+" : ""}{pnlPct.toFixed(2)}%{pnlAbs !== null ? ` · ${pnlAbs >= 0 ? "+" : ""}${pnlAbs.toFixed(2)} USDT` : ""}{resolvedLeverage ? ` · ${resolvedLeverage}x` : ""}
             </span>
           )}
-          <span className="block text-[10px] text-muted-foreground">Atualizado {formatTime(updatedAt)}</span>
         </div>
-        <Button asChild variant="ghost" size="sm" className="h-7 px-2 text-[11px]">
-          <a href={`https://www.bybit.com/trade/usdt/${encodeURIComponent(symbol)}`}
-            target="_blank" rel="noopener noreferrer">
-            Abrir na Bybit <ExternalLink className="ml-1 h-3 w-3" />
-          </a>
-        </Button>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button type="button" variant="ghost" size="sm" onClick={copySummary}
+            className="h-7 px-2 text-[11px]" aria-label="Copiar ficha da operação">
+            {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+            {copied ? "Copiado" : "Copiar"}
+          </Button>
+          <Button asChild variant="ghost" size="sm" className="h-7 px-2 text-[11px]">
+            <a href={`https://www.bybit.com/trade/usdt/${encodeURIComponent(symbol)}`}
+              target="_blank" rel="noopener noreferrer">
+              Bybit <ExternalLink className="ml-1 h-3 w-3" />
+            </a>
+          </Button>
+        </div>
       </div>
     </div>
   );

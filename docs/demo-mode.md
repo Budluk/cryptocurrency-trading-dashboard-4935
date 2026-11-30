@@ -77,5 +77,9 @@ para testar o demo.
   posição existe, usa `avgPrice`, `markPrice`, `size` e `leverage` reais da
   Bybit. Se não houver posição confirmada nem entrada no payload, a entrada é
   sinalizada como estimada e o PnL fica oculto para não sugerir precisão falsa.
+- O seletor permite alternar entre velas de 1, 5 e 15 minutos; passar o cursor
+  sobre o gráfico mostra OHLCV da vela. Há ainda distância até stop/alvo, risco
+  em USDT e um botão para copiar a ficha exata da operação.
 - O card desaparece quando o chat registra um `execute_close` executado para o
-  mesmo símbolo.
+  mesmo símbolo ou quando `get_positions` confirma que a posição foi encerrada
+  na exchange.
