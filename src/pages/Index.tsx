@@ -1,5 +1,6 @@
 import { BybitPositionsPanel } from "@/components/BybitPositionsPanel";
 import { ExchangeOverviewPanel } from "@/components/ExchangeOverviewPanel";
+import { B3Panel } from "@/components/B3Panel";
 import { DailyPnLSummary } from "@/components/DailyPnLSummary";
 import { SystemStatusBar } from "@/components/SystemStatusBar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -52,6 +53,10 @@ const Index = () => (
           {/* Único card de resumo (saldo + posições); o P&L detalhado permanece em DailyPnLSummary. */}
           <BybitPositionsPanel />
           <DailyPnLSummary />
+          <details className="workspace-disclosure">
+            <summary><BarChart3 className="h-4 w-4 text-primary" aria-hidden="true" />Mini índice e mini dólar (B3)<ChevronDown className="disclosure-chevron ml-auto h-4 w-4" aria-hidden="true" /></summary>
+            <div className="py-5"><B3Panel /></div>
+          </details>
           <details className="workspace-disclosure">
             <summary><Wallet className="h-4 w-4 text-primary" aria-hidden="true" />Corretoras e simulação<ChevronDown className="disclosure-chevron ml-auto h-4 w-4" aria-hidden="true" /></summary>
             <div className="py-5"><ExchangeOverviewPanel /></div>

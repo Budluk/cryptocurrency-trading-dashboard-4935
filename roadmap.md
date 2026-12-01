@@ -2,7 +2,7 @@
 
 ## Correção dos erros do preview
 - [ ] Corrigir os tipos das análises e o tratamento de erros; validar o painel sem executar ordens
-- [ ] Finalizar projetos após o usuário selecionar quais projetos deseja concluir
+- [x] Painel B3 (mini índice e mini dólar) na Visão geral, com contrato vigente, pregão, stop/alvo em pontos e R$
 
 ## Correções de segurança selecionadas
 - [x] Restringir leitura de contratos, sinais, ticks e análises B3 e versões de prompts a administradores autenticados, excluindo visitantes

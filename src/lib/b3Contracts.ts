@@ -1,0 +1,43 @@
+/** Regras puras do módulo B3 (mini índice e mini dólar). Nenhuma ordem é enviada. */
+export type B3Asset = 'WIN' | 'WDO';
+
+export const B3_ASSETS: Record<B3Asset, { name: string; pointValue: number; tick: number }> = {
+  WIN: { name: 'Mini índice', pointValue: 0.2, tick: 5 },
+  WDO: { name: 'Mini dólar', pointValue: 10, tick: 0.5 },
+};
+
+/** Contratos cadastrados com vigência (espelha b3_contracts). */
+export const B3_CONTRACT_SCHEDULE: { symbol: string; from: string; to: string }[] = [
+  { symbol: 'WINZ26', from: '2026-01-01', to: '2026-12-16' },
+  { symbol: 'WINF27', from: '2026-12-17', to: '2027-01-31' },
+  { symbol: 'WDOZ26', from: '2026-01-01', to: '2026-12-01' },
+  { symbol: 'WDOF27', from: '2026-12-02', to: '2027-01-31' },
+];
+
+const brtDate = (d: Date) =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(d);
+
+export function activeContract(asset: B3Asset, now = new Date()): string | null {
+  const day = brtDate(now);
+  return B3_CONTRACT_SCHEDULE.find((c) => c.symbol.startsWith(asset) && c.from <= day && day <= c.to)?.symbol ?? null;
+}
+
+export const assetOf = (symbol: string): B3Asset | null =>
+  symbol.toUpperCase().startsWith('WIN') ? 'WIN' : symbol.toUpperCase().startsWith('WDO') ? 'WDO' : null;
+
+/** Pregão: seg-sex 09:00–17:50 BRT (mesma janela do servidor). */
+export function isB3SessionOpen(now = new Date()): boolean {
+  const p = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Sao_Paulo', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(now);
+  const g = (t: string) => p.find((x) => x.type === t)?.value ?? '';
+  if (g('weekday') === 'Sat' || g('weekday') === 'Sun') return false;
+  const m = Number(g('hour')) * 60 + Number(g('minute'));
+  return m >= 540 && m <= 1070;
+}
+
+/** Distância em pontos e valor em reais por contrato. */
+export function pointsAndValue(asset: B3Asset, from: number, to: number) {
+  const points = Math.abs(to - from);
+  return { points, brl: points * B3_ASSETS[asset].pointValue };
+}
