@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type PointerEvent } from "react";
-import { Check, Copy, ExternalLink, Radio } from "lucide-react";
+import { Check, Copy, ExternalLink, FlaskConical, Radio } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { invokeBybit } from "@/lib/invokeBybit";
+import { invokeBybit, type BybitResponse } from "@/lib/invokeBybit";
 import {
   buildTradeChartStats,
   parseOpenPosition,
@@ -29,6 +29,7 @@ export interface TradeLiveChartProps {
   takeProfit?: number;
   qty?: number;
   leverage?: number;
+  simulated?: boolean;
 }
 
 const REFRESH_MS = 15_000;
@@ -86,6 +87,7 @@ export function TradeLiveChart({
   takeProfit,
   qty,
   leverage,
+  simulated = false,
 }: TradeLiveChartProps) {
   const [interval, setInterval] = useState<ChartInterval>("1");
   const [candles, setCandles] = useState<ReturnType<typeof parseTradeCandles>>([]);
@@ -108,9 +110,12 @@ export function TradeLiveChart({
   useEffect(() => {
     let cancelled = false;
     const refresh = async () => {
+      const positionRequest: Promise<BybitResponse<PositionResponse>> = simulated
+        ? Promise.resolve({ success: true })
+        : invokeBybit<PositionResponse>("get_positions", { category: "linear", settleCoin: "USDT" });
       const [klines, positions] = await Promise.allSettled([
         invokeBybit<KlineResponse>("get_klines", { symbol, interval, limit: 40 }),
-        invokeBybit<PositionResponse>("get_positions", { category: "linear", settleCoin: "USDT" }),
+        positionRequest,
       ]);
       if (cancelled) return;
 
@@ -121,7 +126,10 @@ export function TradeLiveChart({
         setError(klines.status === "fulfilled" ? klines.value.error ?? "Falha ao ler velas." : "Falha ao ler velas.");
       }
 
-      if (positions.status === "fulfilled" && positions.value.success) {
+      if (simulated) {
+        setPosition(null);
+        setPositionError(null);
+      } else if (positions.status === "fulfilled" && positions.value.success) {
         const found = parseOpenPosition(positions.value.data, symbol);
         setPosition(found);
         if (found) setEverOpened(true);
@@ -136,7 +144,7 @@ export function TradeLiveChart({
     void refresh();
     const timer = window.setInterval(() => { void refresh(); }, REFRESH_MS);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [symbol, interval]);
+  }, [symbol, interval, simulated]);
 
   const lastClose = candles[candles.length - 1]?.close ?? 0;
   const resolvedSide = position?.side ?? side;
@@ -213,7 +221,7 @@ export function TradeLiveChart({
 
   const copySummary = async () => {
     const ficha = [
-      `${symbol} · ${resolvedSide}`,
+      `${symbol} · ${resolvedSide}${simulated ? " · SIMULAÇÃO" : ""}`,
       `Regime: ${stats?.regime ?? "—"}`,
       `Entrada: ${formatPrice(entryPrice)}${resolvedEstimated ? " (estimada)" : ""}`,
       `Stop: ${formatPrice(stop)}`,
@@ -230,7 +238,7 @@ export function TradeLiveChart({
     }
   };
 
-  if (everOpened && !position && !positionError) {
+  if (!simulated && everOpened && !position && !positionError) {
     return (
       <div className="mt-3 rounded-xl border border-border/60 bg-card/40 p-3 text-xs text-muted-foreground">
         <span className="font-semibold text-foreground">Operação encerrada · {symbol}</span>
@@ -243,12 +251,14 @@ export function TradeLiveChart({
     <div className="mt-3 space-y-2 rounded-xl border border-primary/30 bg-card/40 p-3">
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 text-xs font-semibold">
-          <Radio className="h-3.5 w-3.5 animate-pulse text-emerald-500" />
-          Operação ao vivo · {symbol}
+          {simulated
+            ? <FlaskConical className="h-3.5 w-3.5 text-primary" />
+            : <Radio className="h-3.5 w-3.5 animate-pulse text-emerald-500" />}
+          {simulated ? "Simulação ao vivo" : "Operação ao vivo"} · {symbol}
         </span>
         <span className="flex items-center gap-1">
-          <Badge variant={position ? "default" : "outline"} className="text-[10px]" title={positionError ?? undefined}>
-            {position ? "Posição aberta" : "Plano confirmado"}
+          <Badge variant={simulated ? "secondary" : position ? "default" : "outline"} className="text-[10px]" title={positionError ?? undefined}>
+            {simulated ? "Simulação" : position ? "Posição aberta" : "Plano confirmado"}
           </Badge>
           <Badge variant={isBuySide(resolvedSide) ? "default" : "secondary"} className="text-[10px]">{resolvedSide}</Badge>
           {rr !== null && <Badge variant="outline" className="text-[10px]">{resolvedEstimated ? "R:R ~" : "R:R "}{rr.toFixed(1)}</Badge>}
@@ -355,10 +365,10 @@ export function TradeLiveChart({
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
           {pnlPct === null ? (
-            <span className="text-xs font-semibold text-muted-foreground">PnL — (entrada estimada)</span>
+            <span className="text-xs font-semibold text-muted-foreground">{simulated ? "PnL sim." : "PnL"} — (entrada estimada)</span>
           ) : (
             <span className={`text-xs font-semibold ${pnlPct >= 0 ? "text-emerald-500" : "text-destructive"}`}>
-              PnL {pnlPct >= 0 ? "+" : ""}{pnlPct.toFixed(2)}%{pnlAbs !== null ? ` · ${pnlAbs >= 0 ? "+" : ""}${pnlAbs.toFixed(2)} USDT` : ""}{resolvedLeverage ? ` · ${resolvedLeverage}x` : ""}
+              {simulated ? "PnL sim." : "PnL"} {pnlPct >= 0 ? "+" : ""}{pnlPct.toFixed(2)}%{pnlAbs !== null ? ` · ${pnlAbs >= 0 ? "+" : ""}${pnlAbs.toFixed(2)} USDT` : ""}{resolvedLeverage ? ` · ${resolvedLeverage}x` : ""}
             </span>
           )}
         </div>

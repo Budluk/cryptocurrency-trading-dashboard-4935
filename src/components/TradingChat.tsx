@@ -23,7 +23,7 @@ type Msg = {
   ficha?: Ficha | null;
 };
 
-const STATUS: Record<string, string> = { pending: "Aguardando", executed: "Executada", cancelled: "Cancelada", failed: "Falhou" };
+const STATUS: Record<string, string> = { pending: "Aguardando", executed: "Executada", simulated: "Simulação", cancelled: "Cancelada", failed: "Falhou" };
 
 type ActiveTrade = {
   id: string;
@@ -35,6 +35,7 @@ type ActiveTrade = {
   takeProfit?: number;
   qty?: number;
   leverage?: number;
+  simulated?: boolean;
 };
 
 function asPositive(value: unknown): number | undefined {
@@ -56,27 +57,33 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
   return null;
 }
 
-/** Última abertura executada que ainda não foi fechada pelo chat. */
+/** Última abertura executada/simulada que ainda não foi fechada pelo chat. */
 function findActiveTrade(msgs: Msg[]): ActiveTrade | null {
   const openings = msgs
     .map((message, index) => ({ message, index }))
-    .filter(({ message }) => message.proposal?.tool === "execute_order" && message.proposal_status === "executed");
+    .filter(({ message }) =>
+      message.proposal?.tool === "execute_order" &&
+      (message.proposal_status === "executed" || message.proposal_status === "simulated"),
+    );
   const last = openings[openings.length - 1];
   if (!last) return null;
+  const simulated = last.message.proposal_status === "simulated" || last.message.simulated === true;
   const args = last.message.proposal?.args ?? {};
   const result = parseJsonObject(last.message.content) ?? {};
   const symbol = String(args.symbol ?? result.symbol ?? "").trim();
   if (!symbol) return null;
 
   const after = msgs.slice(last.index + 1);
-  const closed = after.some((message) =>
-    message.proposal?.tool === "execute_close" &&
-    message.proposal_status === "executed" &&
-    String(message.proposal?.args?.symbol ?? "") === symbol,
-  );
-  if (closed) return null;
+  if (!simulated) {
+    const closed = after.some((message) =>
+      message.proposal?.tool === "execute_close" &&
+      message.proposal_status === "executed" &&
+      String(message.proposal?.args?.symbol ?? "") === symbol,
+    );
+    if (closed) return null;
+  }
 
-  const stopUpdate = after.find((message) =>
+  const stopUpdate = simulated ? undefined : after.find((message) =>
     message.proposal?.tool === "execute_set_stop" &&
     message.proposal_status === "executed" &&
     String(message.proposal?.args?.symbol ?? "") === symbol,
@@ -94,6 +101,7 @@ function findActiveTrade(msgs: Msg[]): ActiveTrade | null {
     takeProfit: asPositive(stopUpdate?.proposal?.args?.takeProfit ?? args.takeProfit ?? result.takeProfit ?? result.tp),
     qty: asPositive(args.qty ?? result.qty),
     leverage: asPositive(args.leverage ?? result.leverage),
+    simulated,
   };
 }
 
@@ -187,16 +195,21 @@ export function TradingChat() {
         }]);
       } else {
         const data = await callTrading({ action: "chat_send", message: t, dry_run: dryRun }) as {
-          reply?: string; simulated?: { summary: string }[];
+          reply?: string;
+          simulated?: { summary: string; tool?: string; args?: Record<string, unknown> }[];
         };
         if (dryRun) {
           simulated = true;
-          const plans = (data?.simulated ?? []).map((a) => a.summary);
+          const actions = data?.simulated ?? [];
+          const plans = actions.map((a) => a.summary);
+          const opening = actions.find((a) => a.tool === "execute_order" && a.args?.symbol);
           setMsgs((m) => [...m, {
             id: `s-${Date.now()}`,
             role: "assistant",
             content: `${String(data?.reply ?? "Sem resposta.")}${plans.length ? `\n\nSimulação: ${plans.join("; ")}` : ""}`,
             simulated: true,
+            proposal: opening ? { summary: opening.summary, tool: opening.tool, args: opening.args } : null,
+            proposal_status: opening ? "simulated" : null,
           }]);
         }
       }
@@ -292,6 +305,7 @@ export function TradingChat() {
                           takeProfit={activeTrade.takeProfit}
                           qty={activeTrade.qty}
                           leverage={activeTrade.leverage}
+                          simulated={activeTrade.simulated}
                         />
                       )}
                       {m.proposal.token && m.proposal_status === "pending" && !dryRun && (

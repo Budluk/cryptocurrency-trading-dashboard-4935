@@ -68,8 +68,10 @@ para testar o demo.
 ## Gráfico da operação no chat
 
 - Depois de uma abertura confirmada (`execute_order` executado), o chat mostra um
-  card "Operação ao vivo" com velas de 1 minuto da Bybit, atualizadas a cada
-  15 segundos. O card é somente leitura: não envia ordens nem altera stops.
+  card "Operação ao vivo" com velas da Bybit, atualizadas a cada 15 segundos. O
+  card é somente leitura: não envia ordens nem altera stops.
+- No modo `dry_run`, a mesma abertura simulada também ganha um card
+  "Simulação ao vivo", com o rótulo de simulação e sem consultar posições reais.
 - As linhas mostram entrada, stop, alvo e preço atual; o cabeçalho traz lado,
   estado da posição e R:R. O card também exibe regime (EMA 8/21), RVOL e ATR
   calculados das próprias velas, além do volume em cada candle.

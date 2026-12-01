@@ -33,7 +33,13 @@ export type ToolContext = { dryRun: boolean; confirmation: ConfirmPayload | null
 export type PendingAction = { id: string; tool: string; args: Record<string, unknown>; summary: string };
 export type ToolResult = {
   out: string;
-  action?: { summary: string; ok: boolean; simulated?: boolean };
+  action?: {
+    summary: string;
+    ok: boolean;
+    simulated?: boolean;
+    tool?: string;
+    args?: Record<string, unknown>;
+  };
   pending?: PendingAction;
 };
 
@@ -615,7 +621,9 @@ export async function handleTradingChat(req: Request, exec: Exec): Promise<Respo
       for (const c of calls) {
         let args: any = {}; try { args = JSON.parse(c.function.arguments || '{}'); } catch { /* */ }
         const r = await runTool(db, exec, c.function.name, args, userId, { dryRun, confirmation: null });
-        if (r.action) actions.push(r.action);
+        // A simulação devolve a ação estruturada para a UI desenhar o gráfico
+        // sem executar ordem nem gravar nada.
+        if (r.action) actions.push({ ...r.action, tool: c.function.name, args });
         if (r.pending) pendings.push(r.pending);
         messages.push({ role: 'tool', tool_call_id: c.id, content: r.out });
       }
