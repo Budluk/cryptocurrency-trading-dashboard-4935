@@ -210,12 +210,14 @@ test("Modo demo roda ciclo paper, persiste e nunca envia ordem real", async ({ p
   // não pode ser atribuída ao modo demo recém-ativado.
   await page.waitForTimeout(1500);
   await page.getByRole("switch").first().click();
-  afterDemo = true;
-
   await expect(page.getByText("Modo Demo (paper)")).toBeVisible();
   await expect
     .poll(() => page.evaluate(() => localStorage.getItem("trading-demo-mode")))
     .toBe("true");
+  // Um timer de leitura do modo real pode já estar em voo quando o switch é
+  // clicado; espera ele terminar para não atribuir a chamada ao ciclo demo.
+  await page.waitForTimeout(1000);
+  afterDemo = true;
 
   await page.getByRole("button", { name: /Rodar 1 ciclo/ }).click();
   await expect(page.getByText(/Posições: 1\/10/)).toBeVisible({ timeout: 15000 });

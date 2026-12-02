@@ -94,3 +94,13 @@
 ## Conexão segura TradingView B3
 - [ ] Preparar intermediário Cloudflare com assinatura HMAC, validação e proteção contra repetição
 - [ ] Publicar e testar o recebimento de sinais no painel (depende da configuração Cloudflare/TradingView)
+
+## Chat com gráfico ao vivo (01–02/12/2026)
+- [x] Card "Operação ao vivo" no chat com velas da Bybit, somente leitura (`d3e13cf`).
+- [x] Posição real via `get_positions`, regime EMA 8/21, RVOL, ATR e volume (`18dc1bf`).
+- [x] Timeframes 1m/5m/15m, tooltip OHLCV, distâncias, risco em USDT, cópia da ficha e estado encerrado (`541d4e3`).
+- [x] Abertura simulada (`dry_run`) também ganha o card "Simulação ao vivo", sem consultar posições reais (`8f5b330`).
+- [x] `bybit-trading` redeployada pela aba **Code** em 02/12/2026; o conteúdo publicado foi conferido por hash contra o commit `8f5b330`. Nenhum segredo foi impresso ou criado.
+- [x] Lógica da operação ativa extraída para `src/lib/activeTrade.ts` e coberta por 10 testes (executada x simulada, fechamento por símbolo, stop ajustado e entrada estimada).
+- [x] E2E do modo demo estabilizado: a fronteira "depois do demo" passou a ser marcada após o estado demo assentar, eliminando a corrida com uma leitura `get_positions` em voo.
+- [x] Validação: `typecheck`, `lint:ci` com 0 avisos, 48 testes, build e E2E 6/6 verdes. Nenhuma ordem real executada.

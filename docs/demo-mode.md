@@ -59,6 +59,8 @@ para testar o demo.
 - `src/lib/tradePnl.test.ts`: convenção única de PnL absoluto e percentual.
 - `src/lib/openPositionsChart.test.ts`: agrupamento das posições abertas por
   ativo, separando as séries Demo/Real e ignorando PnL inválido.
+- `src/lib/activeTrade.test.ts`: qual abertura vira o card do chat (executada ou
+  simulada), fechamento por símbolo, último stop ajustado e entrada estimada.
 - `e2e/dashboard.spec.ts`: liga o demo, roda um ciclo, confirma a posição paper,
   fecha a posição, recarrega, lê o `demo_positions` do banco e afirma que nenhuma
   posição aberta retornou e que **nenhum** `place_order`, `set_trading_stop`,
@@ -85,3 +87,7 @@ para testar o demo.
 - O card desaparece quando o chat registra um `execute_close` executado para o
   mesmo símbolo ou quando `get_positions` confirma que a posição foi encerrada
   na exchange.
+- O card simulado depende de a `bybit-trading` devolver `tool`/`args` em
+  `simulated`. O CI não publica Edge Functions: qualquer mudança nessa função
+  precisa de deploy manual pela aba **Code** do Supabase (ou `supabase functions
+  deploy`), conferindo que o conteúdo publicado bate com o commit.
