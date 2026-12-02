@@ -99,8 +99,9 @@ test("Visão geral mostra B3 + corretoras, as 9 venues e os contratos vigentes",
     await expect(page.getByText(venue, { exact: true }).first()).toBeVisible();
   }
 
-  await expect(page.getByText(/WINZ26/).first()).toBeVisible();
-  await expect(page.getByText(/WDOZ26/).first()).toBeVisible();
+  // O painel B3 fica montado em abas inativas (forceMount): considera só o visível.
+  await expect(page.getByText(/WINZ26/).filter({ visible: true }).first()).toBeVisible();
+  await expect(page.getByText(/WDOZ26/).filter({ visible: true }).first()).toBeVisible();
 });
 
 test("Simular ordem envia dry_run=true e nunca uma ordem real", async ({ page }) => {
