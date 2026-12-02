@@ -104,5 +104,6 @@
 - [x] `bybit-trading` redeployada pela aba **Code** em 02/12/2026; o conteúdo publicado foi conferido por hash contra o commit `8f5b330`. Nenhum segredo foi impresso ou criado.
 - [x] Lógica da operação ativa extraída para `src/lib/activeTrade.ts` e coberta por 10 testes (executada x simulada, fechamento por símbolo, stop ajustado e entrada estimada).
 - [x] Card do chat confere stop, alavancagem e R:R contra os limites do robô (`src/lib/tradeRiskChecks.ts`, 9 testes): selo verde/vermelho por item, oculto quando a entrada é estimada, e o mesmo resumo entra na ficha copiada.
+- [x] Teste de componente do card cobre selos aprovado/reprovado, entrada estimada e ausência de `get_positions` na simulação (`TradeLiveChart.test.tsx`, 5 testes).
 - [x] E2E do modo demo estabilizado: a fronteira "depois do demo" passou a ser marcada após o estado demo assentar, eliminando a corrida com uma leitura `get_positions` em voo.
-- [x] Validação: `typecheck`, `lint:ci` com 0 avisos, 61 testes, build e E2E 6/6 verdes. Nenhuma ordem real executada.
+- [x] Validação: `typecheck`, `lint:ci` com 0 avisos, 66 testes, build e E2E 6/6 verdes. Nenhuma ordem real executada.

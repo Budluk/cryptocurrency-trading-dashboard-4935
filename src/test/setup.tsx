@@ -47,6 +47,7 @@ vi.mock('lucide-react', () => {
     'BrainIcon', 'TrendingUpIcon', 'TrendingDownIcon', 'AlertTriangleIcon',
     'RefreshCwIcon', 'NewspaperIcon', 'BarChartIcon', 'Shield', 'ShieldAlert',
     'ShieldCheck', 'TrendingDown', 'ChevronDown', 'ChevronUp', 'XCircle',
+    'Check', 'Copy', 'ExternalLink', 'FlaskConical', 'Radio', 'TriangleAlert',
   ];
   const mockComponents: Record<string, (props: SVGProps<SVGSVGElement>) => JSX.Element> = {};
   for (const icon of icons) {

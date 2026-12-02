@@ -61,6 +61,8 @@ para testar o demo.
   ativo, separando as séries Demo/Real e ignorando PnL inválido.
 - `src/lib/activeTrade.test.ts`: qual abertura vira o card do chat (executada ou
   simulada), fechamento por símbolo, último stop ajustado e entrada estimada.
+- `src/components/TradeLiveChart.test.tsx`: selos de limite aprovado/reprovado,
+  entrada estimada e simulação que nunca chama `get_positions`.
 - `e2e/dashboard.spec.ts`: liga o demo, roda um ciclo, confirma a posição paper,
   fecha a posição, recarrega, lê o `demo_positions` do banco e afirma que nenhuma
   posição aberta retornou e que **nenhum** `place_order`, `set_trading_stop`,
