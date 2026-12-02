@@ -94,6 +94,7 @@
 ## Conexão segura TradingView B3
 - [ ] Preparar intermediário Cloudflare com assinatura HMAC, validação e proteção contra repetição
 - [ ] Publicar e testar o recebimento de sinais no painel (depende da configuração Cloudflare/TradingView)
+- [ ] Publicar a `tradingview-webhook` com HMAC v1 só depois do relay: o código do repositório exige `X-B3-Timestamp` e assinatura de `timestamp.corpo`, enquanto a produção ainda roda a versão anterior (conferido em 02/12/2026). Antes do deploy, o `Daily Smoke` precisa assinar nesse formato, senão o passo assinado passa a falhar.
 
 ## Chat com gráfico ao vivo (01–02/12/2026)
 - [x] Card "Operação ao vivo" no chat com velas da Bybit, somente leitura (`d3e13cf`).
