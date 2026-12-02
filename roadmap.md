@@ -90,3 +90,7 @@
 - [x] `B3_WEBHOOK_SECRET` rotacionado no Supabase (00:55 UTC) e atualizado no GitHub Actions (00:59 UTC), sem expor o valor; `tradingview-webhook` redeployado.
 - [x] `Daily Smoke` #7 verde (`46209107668`): webhook B3 assinado `ignored`, `place_order` em `dry_run` e 0 erros de aplicação.
 - [x] Release `v1.0.7` permanece Latest em `bd77202`; CI #49 verde e nenhuma ordem real executada.
+
+## Conexão segura TradingView B3
+- [ ] Preparar intermediário Cloudflare com assinatura HMAC, validação e proteção contra repetição
+- [ ] Publicar e testar o recebimento de sinais no painel (depende da configuração Cloudflare/TradingView)

@@ -7,3 +7,5 @@
 - Keep the trading robot mounted across workspace tabs (forceMount with inactive panels hidden) so navigation does not interrupt its timers; use disclosure sections for secondary controls without changing their handlers.
 
 - Validate selected database read policies with supabase/tests/selected_read_permissions.sql through the migration tool; role-switching tests restore identity and preserve all records so access regressions can be checked safely.
+
+- B3 alerts use timestamp-bound HMAC v1 and deterministic event UUIDs; only a relay holds the signing key, preventing stale and cross-instance duplicate alerts.

@@ -1,3 +1,4 @@
+import { verifyB3Signature, b3EventId } from './b3Authentication.ts';
 import { createClient } from "npm:@supabase/supabase-js@2.57.4";
 import { checkRateLimit, createRateLimitResponse, getClientIdentifier, rateLimitHeaders } from '../_shared/rateLimit.ts';
 import { RISK, clampLeverage, stopDistancePct } from '../_shared/autonomousRisk.ts';
@@ -172,6 +173,8 @@ Deno.serve(async (req) => {
     return new Response(null, { headers: corsHeaders });
   }
 
+  if (req.method !== 'POST') return new Response(null, { status: 405, headers: { ...corsHeaders, Allow: 'POST' } });
+
   // Rate limiting: 30 req/min per client (IP/API key/user)
   const rateLimitResult = await checkRateLimit(getClientIdentifier(req), { maxRequests: 30, windowMs: 60_000 });
   if (!rateLimitResult.allowed) {
@@ -187,7 +190,13 @@ Deno.serve(async (req) => {
     // SECURITY: Webhook signature verification (REQUIRED)
     // ==========================================
     const body = await req.text();
-    const peek: Record<string, unknown> = JSON.parse(body);
+    if (new TextEncoder().encode(body).length > 8192) return new Response(null, { status: 413, headers: corsHeaders });
+    let peek: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(body);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+      peek = parsed;
+    } catch { return new Response(JSON.stringify({ error: 'Invalid JSON' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }); }
     // B3 entra no MESMO webhook (o plano não permite nova função), com segredo
     // próprio e canal somente de sinais — nunca chega ao place_order.
     const b3Ticker = /^(WIN|WDO)[A-Z0-9]*$/i.test(String(peek?.symbol ?? ''));
@@ -237,13 +246,14 @@ Deno.serve(async (req) => {
       );
     }
 
-    const isValid = await crypto.subtle.verify(
+    const legacyValid = await crypto.subtle.verify(
       'HMAC',
       key,
       signatureBuffer,
       encoder.encode(body)
     );
 
+    const isValid = isB3 ? await verifyB3Signature(body, signature, req.headers.get('X-B3-Timestamp'), webhookSecret) : legacyValid;
     if (!isValid) {
       console.error('❌ Invalid webhook signature');
       return new Response(
@@ -278,11 +288,13 @@ Deno.serve(async (req) => {
         );
       }
       const now = new Date();
+      const { error: signalError } = await supabase.from('b3_signals').insert({
+        ...b3SignalRow(alert, 'tradingview-webhook', now), id: await b3EventId(body),
+      });
+      if (signalError?.code === '23505') return new Response(JSON.stringify({ status: 'ignored', reason: 'duplicate', mode: 'signal_only' }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+      if (signalError) throw signalError;
       const { error: tickError } = await supabase.from('b3_ticks').insert(b3TickRow(alert, now));
-      const { error: signalError } = await supabase.from('b3_signals').insert(
-        b3SignalRow(alert, 'tradingview-webhook', now)
-      );
-      if (tickError || signalError) throw tickError ?? signalError;
+      if (tickError) console.error('B3 tick persistence failed');
       console.log(`✅ B3 signal registrado: ${describeB3Alert(alert)} (sem ordem)`);
       return new Response(
         JSON.stringify({ status: 'recorded', mode: 'signal_only', symbol: alert.symbol, side: alert.side }),
@@ -542,11 +554,11 @@ Deno.serve(async (req) => {
     );
 
   } catch (error: any) {
-    console.error("❌ Webhook error:", error);
+    console.error("Webhook processing failed");
     return new Response(
       JSON.stringify({ 
         status: "error", 
-        message: error.message 
+        message: "Não foi possível processar o alerta" 
       }),
       { 
         status: 500, 
