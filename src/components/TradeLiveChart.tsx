@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type PointerEvent } from "react";
-import { Check, Copy, ExternalLink, FlaskConical, Radio } from "lucide-react";
+import { Check, Copy, ExternalLink, FlaskConical, Radio, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import {
   type TradePositionSnapshot,
 } from "@/lib/tradeChart";
 import { calculateTradePnl, calculateTradePnlPercent, type PnlSide } from "@/lib/tradePnl";
+import { evaluateTradeRisk, knownTradeRiskChecks } from "@/lib/tradeRiskChecks";
 
 interface KlineResponse {
   list?: unknown;
@@ -189,6 +190,15 @@ export function TradeLiveChart({
   const distanceStop = stop && entryPrice > 0 ? Math.abs(stop - entryPrice) / entryPrice * 100 : null;
   const distanceTarget = levels?.target && entryPrice > 0 ? Math.abs(levels.target - entryPrice) / entryPrice * 100 : null;
   const riskUsd = stop && resolvedQty !== undefined && entryPrice > 0 ? Math.abs(entryPrice - stop) * resolvedQty : null;
+  const riskChecks = useMemo(
+    () => knownTradeRiskChecks(evaluateTradeRisk({
+      entry: resolvedEstimated ? undefined : entryPrice,
+      stopLoss: stop,
+      takeProfit,
+      leverage: resolvedLeverage,
+    })),
+    [resolvedEstimated, entryPrice, stop, takeProfit, resolvedLeverage],
+  );
 
   const plotW = VIEW_W - PAD_L - PAD_R;
   const toY = (price: number) => levels
@@ -229,6 +239,9 @@ export function TradeLiveChart({
       `R:R: ${rr !== null ? rr.toFixed(1) : "—"}`,
       `Qtd: ${resolvedQty ?? "—"}`,
       `RVOL: ${formatRatio(stats?.rvol ?? null)} · ATR: ${formatPercent(stats?.atrPct ?? null)}`,
+      ...(riskChecks.length
+        ? [`Limites: ${riskChecks.map((check) => `${check.label} ${check.value} ${check.tone === "ok" ? "ok" : "fora"}`).join(" · ")}`]
+        : []),
     ].join("\n");
     try {
       await navigator.clipboard.writeText(ficha);
@@ -350,6 +363,26 @@ export function TradeLiveChart({
           <Badge variant="outline" className="text-[10px]">ATR {formatPercent(stats.atrPct)}</Badge>
         )}
       </div>
+
+      {riskChecks.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[10px]" aria-label="Conformidade com os limites do robô">
+          <span className="text-muted-foreground">Limites:</span>
+          {riskChecks.map((check) => (
+            <Badge
+              key={check.id}
+              variant={check.tone === "ok" ? "default" : "destructive"}
+              className="gap-1 text-[10px]"
+              title={`${check.label}: ${check.value} · faixa ${check.detail}`}
+              aria-label={`${check.label} ${check.value}, ${check.tone === "ok" ? "dentro" : "fora"} do limite (${check.detail})`}
+            >
+              {check.tone === "ok"
+                ? <Check className="h-3 w-3" />
+                : <TriangleAlert className="h-3 w-3" />}
+              {check.label} {check.value}
+            </Badge>
+          ))}
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
         <span>Entrada{resolvedEstimated ? " (estim.)" : ""}: <strong className="text-foreground">{formatPrice(entryPrice)}</strong></span>

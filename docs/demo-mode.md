@@ -84,6 +84,10 @@ para testar o demo.
 - O seletor permite alternar entre velas de 1, 5 e 15 minutos; passar o cursor
   sobre o gráfico mostra OHLCV da vela. Há ainda distância até stop/alvo, risco
   em USDT e um botão para copiar a ficha exata da operação.
+- O card confere stop, alavancagem e R:R contra os limites do robô (0,25%–0,50%,
+  3x–6x e R:R mínimo 1,7) e mostra um selo verde/vermelho por item. Quando a
+  entrada é estimada, a conferência de stop/R:R fica oculta em vez de inventar
+  precisão; a ficha copiada inclui o mesmo resumo de limites.
 - O card desaparece quando o chat registra um `execute_close` executado para o
   mesmo símbolo ou quando `get_positions` confirma que a posição foi encerrada
   na exchange.
