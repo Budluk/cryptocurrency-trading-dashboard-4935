@@ -92,9 +92,9 @@
 - [x] Release `v1.0.7` permanece Latest em `bd77202`; CI #49 verde e nenhuma ordem real executada.
 
 ## Conexão segura TradingView B3
-- [ ] Preparar intermediário Cloudflare com assinatura HMAC, validação e proteção contra repetição
-- [ ] Publicar e testar o recebimento de sinais no painel (depende da configuração Cloudflare/TradingView)
-- [ ] Publicar a `tradingview-webhook` com HMAC v1 só depois do relay: o código do repositório exige `X-B3-Timestamp` e assinatura de `timestamp.corpo`, enquanto a produção ainda roda a versão anterior (conferido em 02/12/2026). Antes do deploy, o `Daily Smoke` precisa assinar nesse formato, senão o passo assinado passa a falhar.
+- [ ] Preparar intermediário Cloudflare com assinatura HMAC, validação e proteção contra repetição (sem conta Cloudflare).
+- [ ] Publicar e testar o recebimento de sinais no painel (depende de Cloudflare/TradingView).
+- [ ] Publicar a `tradingview-webhook` com HMAC v1 só depois do relay: o código exige `X-B3-Timestamp` e assinatura de `timestamp.corpo`; antes do deploy o `Daily Smoke` precisa assinar nesse formato.
 
 ## Chat com gráfico ao vivo (01–02/12/2026)
 - [x] Card "Operação ao vivo" no chat com velas da Bybit, somente leitura (`d3e13cf`).
@@ -109,10 +109,10 @@
 - [x] Validação: `typecheck`, `lint:ci` com 0 avisos, 66 testes, build e E2E 6/6 verdes. Nenhuma ordem real executada.
 
 ## Diagnóstico da IA no chat
-- [x] Botão manual de diagnóstico com provedor, fallback, tempo e tentativas; endpoint publicado e recusa de sessão pública confirmada
-- [ ] Confirmar resposta real na conta do usuário (sessão externa Supabase indisponível para teste automático)
-- [x] 30 testes do roteador/diagnóstico passaram; botão e bloqueio sem sessão conferidos na interface
-- [ ] Conexão TradingView B3: aguarda intermediário externo e segredo compartilhado (formulário recusado; sem conta Cloudflare)
+- [x] Botão manual de diagnóstico no chat com provedor, fallback, tempo e tentativas (via `ai-market-analysis`/`research_ai_diagnostic`, sem gateway gerenciado e sem vazar segredos).
+- [x] Validação local: typecheck/lint/Vitest/build/E2E verdes e publicação no Lovable (https://cryptocurrency-trading-dashboard-4935.lovable.app/).
+- [ ] Deploy manual da Edge Function `ai-market-analysis` pela aba **Code** do Supabase para ativar o diagnóstico em produção (CI não publica Edge Functions).
+- [ ] Conexão TradingView B3: aguarda intermediário externo (Cloudflare) e `B3_WEBHOOK_SECRET` do relay (sem conta Cloudflare).
 
 ## Sinais B3 antes da entrada
-- [ ] Destacar compra/venda, entrada prevista, stop, alvo e horário para WIN/WDO, sem apresentar execuções ou contratos anteriores como pré-entrada; validar com testes e painel
+- [x] Painel B3 mostra compra/venda, entrada prevista, stop, alvo e horário para WIN/WDO, filtrando apenas sinal não executado do contrato vigente (`latestB3PreEntry`), com badge “Sem execução” e histórico; testes em `src/lib/b3Contracts.test.ts` (9 testes). (commit `9fa0ab0`)
