@@ -113,3 +113,6 @@
 - [ ] Confirmar resposta real na conta do usuário (sessão externa Supabase indisponível para teste automático)
 - [x] 30 testes do roteador/diagnóstico passaram; botão e bloqueio sem sessão conferidos na interface
 - [ ] Conexão TradingView B3: aguarda intermediário externo e segredo compartilhado (formulário recusado; sem conta Cloudflare)
+
+## Sinais B3 antes da entrada
+- [ ] Destacar compra/venda, entrada prevista, stop, alvo e horário para WIN/WDO, sem apresentar execuções ou contratos anteriores como pré-entrada; validar com testes e painel

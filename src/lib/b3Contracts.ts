@@ -25,6 +25,16 @@ export function activeContract(asset: B3Asset, now = new Date()): string | null 
 export const assetOf = (symbol: string): B3Asset | null =>
   symbol.toUpperCase().startsWith('WIN') ? 'WIN' : symbol.toUpperCase().startsWith('WDO') ? 'WDO' : null;
 
+/** Only unexecuted signals from the current contract can be shown before entry. */
+export function latestB3PreEntry<T extends { symbol: string; side: string; executed: boolean; created_at: string }>(
+  signals: T[], asset: B3Asset, now = new Date(),
+): T | undefined {
+  const contract = activeContract(asset, now);
+  return signals
+    .filter((signal) => signal.symbol === contract && signal.executed === false && ['BUY', 'SELL'].includes(signal.side))
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+}
+
 /** Pregão: seg-sex 09:00–17:50 BRT (mesma janela do servidor). */
 export function isB3SessionOpen(now = new Date()): boolean {
   const p = new Intl.DateTimeFormat('en-US', {

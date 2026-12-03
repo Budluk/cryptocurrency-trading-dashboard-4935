@@ -10,4 +10,6 @@
 
 - B3 alerts use timestamp-bound HMAC v1 and deterministic event UUIDs; only a relay holds the signing key, preventing stale and cross-instance duplicate alerts.
 
+- B3 pre-entry cards select only unexecuted BUY/SELL signals for the active contract; TradingView examples use condition alerts rather than order-fill placeholders so a fill is not misrepresented as an advance signal.
+
 - Manual chat diagnostics reuse aiRouter with request-local attempt metadata and skip the managed gateway; never return upstream content, URLs or errors, so provider fallbacks can be inspected safely.
