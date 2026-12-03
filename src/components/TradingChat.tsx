@@ -51,6 +51,18 @@ export function TradingChat() {
   const [forceResearch, setForceResearch] = useState(false);
   const [dryRun, setDryRun] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [diagnosticBusy, setDiagnosticBusy] = useState(false);
+  const [diagnostic, setDiagnostic] = useState<{ success: boolean; provider: string | null; fallback: boolean; durationMs: number; checkedAt: string; attempts: { provider: string; outcome: string; status?: number }[] } | null>(null);
+  const [diagnosticError, setDiagnosticError] = useState(false);
+  const testAI = async () => {
+    setDiagnosticBusy(true); setDiagnosticError(false); setDiagnostic(null);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) throw new Error('Sessão necessária');
+      setDiagnostic(await callResearch({ action: 'research_ai_diagnostic' }));
+    } catch { setDiagnosticError(true); }
+    finally { setDiagnosticBusy(false); }
+  };
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -191,6 +203,17 @@ export function TradingChat() {
             <SheetTitle className="flex items-center gap-2"><Bot className="h-5 w-5 text-primary" /> Assistente de Trading</SheetTitle>
             <Button variant="ghost" size="icon" onClick={clear} aria-label="Limpar histórico" className="mr-6"><Trash2 className="h-4 w-4" /></Button>
           </SheetHeader>
+          <div className="mx-4 mt-3 space-y-2">
+            <Button variant="outline" size="sm" onClick={testAI} disabled={diagnosticBusy || busy}>
+              {diagnosticBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <FlaskConical className="mr-2 h-4 w-4" />}Testar conexão da IA
+            </Button>
+            {diagnosticError && <p role="alert" className="text-xs text-destructive">Teste indisponível. Entre com uma conta de administrador e tente novamente.</p>}
+            {diagnostic && <div role="status" className="space-y-1 text-xs text-muted-foreground">
+              <p className={diagnostic.success ? 'text-success' : 'text-destructive'}>{diagnostic.success ? `Respondeu: ${diagnostic.provider === 'freellmapi' ? 'FreeLLMAPI' : diagnostic.provider === 'groq' ? 'Groq' : 'OpenAI'}${diagnostic.fallback ? ' (fallback)' : ' (sem fallback)'}` : 'Nenhum dos provedores respondeu.'}</p>
+              <p>{diagnostic.attempts.map(a => `${a.provider}: ${a.outcome === 'success' ? 'respondeu' : a.outcome === 'http_error' ? `HTTP ${a.status}` : a.outcome === 'network_error' ? 'falha de conexão' : a.outcome === 'rate_limited' ? 'limite temporário' : 'temporariamente suspenso'}`).join(' · ')}</p>
+              <p>{new Date(diagnostic.checkedAt).toLocaleTimeString('pt-BR')} · {(diagnostic.durationMs / 1000).toFixed(1)} s</p>
+            </div>}
+          </div>
           {apiAlert && <div className="mx-4 mt-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">{apiAlert}</div>}
           {dryRun && <div className="mx-4 mt-3 rounded-lg border border-primary/50 bg-primary/10 px-3 py-2 text-xs text-primary">Modo simulação: nenhuma ordem será enviada e nada será salvo.</div>}
           <ScrollArea className="flex-1 px-4">

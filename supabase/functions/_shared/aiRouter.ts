@@ -147,9 +147,11 @@ function retryDelayMs(headers: Headers | undefined, attempt: number): number {
 // falham e algum devolveu 429, devolvemos esse sinal em vez do 401 do fallback
 // sem créditos. O chamador pode então repetir uma vez após o `retry-after`.
 // O comportamento padrão (trading, gateway, etc.) continua igual: fallback final.
+export type RouterAttempt = { provider: string; outcome: 'success' | 'http_error' | 'network_error' | 'rate_limited' | 'circuit_open'; status?: number };
+
 export async function aiFetch(
   init: RequestInit,
-  options: { exposeRetryable429?: boolean } = {},
+  options: { exposeRetryable429?: boolean; skipGateway?: boolean; onAttempt?: (attempt: RouterAttempt) => void } = {},
 ): Promise<Response> {
   let body: Record<string, unknown> = {};
   try { body = JSON.parse(String(init.body ?? '{}')); } catch { /* keep empty */ }
@@ -157,19 +159,24 @@ export async function aiFetch(
   const availableProviders = providers();
   let lastRetryable429: { retryAfter: string | null } | null = null;
   
+  if (availableProviders.length === 0 && options.skipGateway) return new Response(null, { status: 503 });
   if (availableProviders.length === 0) {
     console.log('[aiRouter] No providers configured, falling back to Lovable');
-    return fetch(LOVABLE_URL, init);
+    const res = await fetch(LOVABLE_URL, init);
+    options.onAttempt?.({ provider: 'lovable', outcome: res.ok ? 'success' : 'http_error', status: res.status });
+    return res;
   }
 
   for (const p of availableProviders) {
     // Skip if rate limited
     if (!checkRateLimit(p.name)) {
+      options.onAttempt?.({ provider: p.name, outcome: 'rate_limited' });
       console.warn(`[aiRouter] ${p.name} rate limited, skipping`);
       continue;
     }
     // Skip if circuit breaker open
     if (!checkCircuitBreaker(p.name)) {
+      options.onAttempt?.({ provider: p.name, outcome: 'circuit_open' });
       console.warn(`[aiRouter] ${p.name} circuit breaker open, skipping`);
       continue;
     }
@@ -195,6 +202,7 @@ export async function aiFetch(
 
         if (res.ok) {
           console.log(`[aiRouter] provider=${p.name}`);
+          options.onAttempt?.({ provider: p.name, outcome: 'success', status: res.status });
           recordSuccess(p.name);
           return res;
         }
@@ -212,22 +220,26 @@ export async function aiFetch(
       }
 
       if (res) {
-        const errText = await res.text().catch(() => '');
+        await res.body?.cancel().catch(() => {});
         // Prefere o cabeçalho quando alguma resposta 429 o enviou; nunca perde o sinal.
         if (saw429 && (!lastRetryable429 || retryAfterFrom429)) {
           lastRetryable429 = { retryAfter: retryAfterFrom429 };
         }
-        console.warn(`[aiRouter] ${p.name} failed`, res.status, errText);
+        options.onAttempt?.({ provider: p.name, outcome: 'http_error', status: res.status });
+        console.warn(`[aiRouter] ${p.name} failed`, res.status);
         recordFailure(p.name);
       }
-    } catch (e) {
-      console.warn(`[aiRouter] ${p.name} error`, (e as Error).message);
+    } catch {
+      options.onAttempt?.({ provider: p.name, outcome: 'network_error' });
+      console.warn(`[aiRouter] ${p.name} request failed`);
       recordFailure(p.name);
     }
   }
   
+  if (options.skipGateway) return new Response(null, { status: 503 });
   console.log('[aiRouter] all providers exhausted, falling back to Lovable');
   const fallback = await fetch(LOVABLE_URL, init);
+  options.onAttempt?.({ provider: 'lovable', outcome: fallback.ok ? 'success' : 'http_error', status: fallback.status });
   if (options.exposeRetryable429 && lastRetryable429 && !fallback.ok) {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (lastRetryable429.retryAfter) headers['Retry-After'] = lastRetryable429.retryAfter;

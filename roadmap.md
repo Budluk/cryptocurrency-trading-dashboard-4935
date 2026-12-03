@@ -107,3 +107,9 @@
 - [x] Teste de componente do card cobre selos aprovado/reprovado, entrada estimada e ausência de `get_positions` na simulação (`TradeLiveChart.test.tsx`, 5 testes).
 - [x] E2E do modo demo estabilizado: a fronteira "depois do demo" passou a ser marcada após o estado demo assentar, eliminando a corrida com uma leitura `get_positions` em voo.
 - [x] Validação: `typecheck`, `lint:ci` com 0 avisos, 66 testes, build e E2E 6/6 verdes. Nenhuma ordem real executada.
+
+## Diagnóstico da IA no chat
+- [x] Botão manual de diagnóstico com provedor, fallback, tempo e tentativas; endpoint publicado e recusa de sessão pública confirmada
+- [ ] Confirmar resposta real na conta do usuário (sessão externa Supabase indisponível para teste automático)
+- [x] 30 testes do roteador/diagnóstico passaram; botão e bloqueio sem sessão conferidos na interface
+- [ ] Conexão TradingView B3: aguarda intermediário externo e segredo compartilhado (formulário recusado; sem conta Cloudflare)

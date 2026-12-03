@@ -1,3 +1,4 @@
+import { runAiDiagnostic } from './aiDiagnostic.ts';
 // Agente de Pesquisa de estratégias de trading.
 // SOMENTE LEITURA: sem ferramentas de trading, ordens, saldo ou chaves de exchange.
 // Roda dentro de ai-market-analysis (verify_jwt = true). IA: aiRouter (FreeLLMAPI -> Groq -> OpenAI -> Lovable).
@@ -264,6 +265,7 @@ async function authenticate(authHeader: string | null): Promise<{ userId: string
 export async function handleResearch(body: Record<string, unknown>, authHeader: string | null): Promise<Response> {
   const auth = await authenticate(authHeader);
   if (auth instanceof Response) return auth;
+  if (body.action === 'research_ai_diagnostic') return jsonResponse(await runAiDiagnostic());
   const { userId } = auth;
   const svc = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
   const action = String(body.action ?? 'research');
