@@ -1,7 +1,7 @@
 # Roadmap
 
 ## Correção dos erros do preview
-- [ ] Corrigir os tipos das análises e o tratamento de erros; validar o painel sem executar ordens
+- [x] Tipos das análises com envelope (`ComprehensiveAIEnvelope`) e falhas tratadas retornando cache/nulo; painel validado por typecheck, lint, Vitest e E2E sem ordens reais
 - [x] Painel B3 (mini índice e mini dólar) na Visão geral, com contrato vigente, pregão, stop/alvo em pontos e R$
 
 ## Correções de segurança selecionadas
@@ -115,7 +115,6 @@
 - [x] Deploy manual da `ai-market-analysis` pela aba **Code** em 04/12/2026, incluindo `_shared/aiRouter.ts`, `_shared/aiDiagnostic.ts` e `_shared/researchAgent.ts`.
 - [x] Diagnóstico liberado a qualquer sessão autenticada (o botão fica no chat; a aba **Pesquisa** continua restrita a administradores) e com 64 tokens para modelos de raciocínio não devolverem conteúdo vazio.
 - [x] Resposta real validada no app publicado: `success=true`, provedor `groq` (fallback), `freellmapi` com falha de conexão, ~0,4 s, sem chaves, URLs ou corpo de resposta.
-- [ ] Conexão TradingView B3: scripts de relay prontos em `relay/` (Cloudflare Worker e Node local); falta conta Cloudflare/Tunnel e configurar `B3_WEBHOOK_SECRET` no relay.
 
 ## Sinais B3 antes da entrada
 - [x] Painel B3 mostra compra/venda, entrada prevista, stop, alvo e horário para WIN/WDO, filtrando apenas sinal não executado do contrato vigente (`latestB3PreEntry`), com badge “Sem execução” e histórico; testes em `src/lib/b3Contracts.test.ts` (9 testes). (commit `9fa0ab0`)
