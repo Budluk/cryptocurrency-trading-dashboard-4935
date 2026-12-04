@@ -112,8 +112,9 @@
 ## Diagnóstico da IA no chat
 - [x] Botão manual de diagnóstico no chat com provedor, fallback, tempo e tentativas (via `ai-market-analysis`/`research_ai_diagnostic`, sem gateway gerenciado e sem vazar segredos).
 - [x] Validação local: typecheck/lint/Vitest/build/E2E verdes e publicação no Lovable (https://cryptocurrency-trading-dashboard-4935.lovable.app/).
-- [x] Deploy manual da `ai-market-analysis` pela aba **Code** em 04/12/2026, incluindo `_shared/aiRouter.ts`, `_shared/aiDiagnostic.ts` e `_shared/researchAgent.ts`; `ai_status` respondeu 200 e o diagnóstico recusou sessão não-admin com 403.
-- [ ] Confirmar a resposta real do diagnóstico com sessão de administrador no app publicado.
+- [x] Deploy manual da `ai-market-analysis` pela aba **Code** em 04/12/2026, incluindo `_shared/aiRouter.ts`, `_shared/aiDiagnostic.ts` e `_shared/researchAgent.ts`.
+- [x] Diagnóstico liberado a qualquer sessão autenticada (o botão fica no chat; a aba **Pesquisa** continua restrita a administradores) e com 64 tokens para modelos de raciocínio não devolverem conteúdo vazio.
+- [x] Resposta real validada no app publicado: `success=true`, provedor `groq` (fallback), `freellmapi` com falha de conexão, ~0,4 s, sem chaves, URLs ou corpo de resposta.
 - [ ] Conexão TradingView B3: scripts de relay prontos em `relay/` (Cloudflare Worker e Node local); falta conta Cloudflare/Tunnel e configurar `B3_WEBHOOK_SECRET` no relay.
 
 ## Sinais B3 antes da entrada
