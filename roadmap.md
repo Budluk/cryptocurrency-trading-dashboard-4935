@@ -92,9 +92,10 @@
 - [x] Release `v1.0.7` permanece Latest em `bd77202`; CI #49 verde e nenhuma ordem real executada.
 
 ## Conexão segura TradingView B3
-- [ ] Preparar intermediário Cloudflare com assinatura HMAC, validação e proteção contra repetição (sem conta Cloudflare).
-- [ ] Publicar e testar o recebimento de sinais no painel (depende de Cloudflare/TradingView).
-- [ ] Publicar a `tradingview-webhook` com HMAC v1 só depois do relay: o código exige `X-B3-Timestamp` e assinatura de `timestamp.corpo`; antes do deploy o `Daily Smoke` precisa assinar nesse formato.
+- [x] Scripts de relay com assinatura HMAC v1 adicionados em `relay/` (`cloudflare-worker.js`, `relay-b3.mjs` e README), sem segredo no código.
+- [x] `tradingview-webhook` com HMAC v1 (`X-B3-Timestamp` + `timestamp.corpo`) redeployada pela aba **Code** em 04/12/2026; requisição sem assinatura e com assinatura falsa retornam 401.
+- [x] `Daily Smoke` atualizado para assinar `timestamp.corpo` e enviar `X-B3-Timestamp`, evitando falha do passo assinado.
+- [ ] Criar a conta/Worker Cloudflare, configurar `B3_WEBHOOK_SECRET` no relay e usar a URL do Worker no TradingView; depois validar um alerta real no painel.
 
 ## Chat com gráfico ao vivo (01–02/12/2026)
 - [x] Card "Operação ao vivo" no chat com velas da Bybit, somente leitura (`d3e13cf`).
@@ -111,8 +112,9 @@
 ## Diagnóstico da IA no chat
 - [x] Botão manual de diagnóstico no chat com provedor, fallback, tempo e tentativas (via `ai-market-analysis`/`research_ai_diagnostic`, sem gateway gerenciado e sem vazar segredos).
 - [x] Validação local: typecheck/lint/Vitest/build/E2E verdes e publicação no Lovable (https://cryptocurrency-trading-dashboard-4935.lovable.app/).
-- [ ] Deploy manual da Edge Function `ai-market-analysis` pela aba **Code** do Supabase para ativar o diagnóstico em produção (CI não publica Edge Functions).
-- [ ] Conexão TradingView B3: aguarda intermediário externo (Cloudflare) e `B3_WEBHOOK_SECRET` do relay (sem conta Cloudflare).
+- [x] Deploy manual da `ai-market-analysis` pela aba **Code** em 04/12/2026, incluindo `_shared/aiRouter.ts`, `_shared/aiDiagnostic.ts` e `_shared/researchAgent.ts`; `ai_status` respondeu 200 e o diagnóstico recusou sessão não-admin com 403.
+- [ ] Confirmar a resposta real do diagnóstico com sessão de administrador no app publicado.
+- [ ] Conexão TradingView B3: scripts de relay prontos em `relay/` (Cloudflare Worker e Node local); falta conta Cloudflare/Tunnel e configurar `B3_WEBHOOK_SECRET` no relay.
 
 ## Sinais B3 antes da entrada
 - [x] Painel B3 mostra compra/venda, entrada prevista, stop, alvo e horário para WIN/WDO, filtrando apenas sinal não executado do contrato vigente (`latestB3PreEntry`), com badge “Sem execução” e histórico; testes em `src/lib/b3Contracts.test.ts` (9 testes). (commit `9fa0ab0`)
