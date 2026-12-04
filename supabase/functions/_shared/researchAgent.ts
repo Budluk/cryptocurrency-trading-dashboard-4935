@@ -249,24 +249,32 @@ async function aiFetchWithRetry(init: RequestInit): Promise<Response> {
   return res;
 }
 
-async function authenticate(authHeader: string | null): Promise<{ userId: string } | Response> {
+async function authenticateUser(authHeader: string | null): Promise<{ userId: string } | Response> {
   if (!authHeader) return jsonResponse({ error: 'Não autenticado. Faça login para usar a Pesquisa.' }, 401);
   const url = Deno.env.get('SUPABASE_URL')!;
   const anonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
   const userClient = createClient(url, anonKey, { global: { headers: { Authorization: authHeader } } });
   const { data: { user }, error } = await userClient.auth.getUser();
   if (error || !user) return jsonResponse({ error: 'Sessão inválida ou expirada. Faça login novamente.' }, 401);
-  const svc = createClient(url, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
-  const { data: isAdmin } = await svc.rpc('has_role', { _user_id: user.id, _role: 'admin' });
-  if (!isAdmin) return jsonResponse({ error: 'Acesso negado: a aba Pesquisa é restrita a administradores.' }, 403);
   return { userId: user.id };
 }
 
+async function requireAdmin(userId: string): Promise<Response | null> {
+  const svc = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+  const { data: isAdmin } = await svc.rpc('has_role', { _user_id: userId, _role: 'admin' });
+  if (!isAdmin) return jsonResponse({ error: 'Acesso negado: a aba Pesquisa é restrita a administradores.' }, 403);
+  return null;
+}
+
 export async function handleResearch(body: Record<string, unknown>, authHeader: string | null): Promise<Response> {
-  const auth = await authenticate(authHeader);
+  const auth = await authenticateUser(authHeader);
   if (auth instanceof Response) return auth;
-  if (body.action === 'research_ai_diagnostic') return jsonResponse(await runAiDiagnostic());
   const { userId } = auth;
+  // Diagnóstico do chat só expõe provedor/fallback/latência; liberado a qualquer
+  // sessão autenticada (o botão fica no chat, não na aba Pesquisa admin).
+  if (body.action === 'research_ai_diagnostic') return jsonResponse(await runAiDiagnostic());
+  const denied = await requireAdmin(userId);
+  if (denied) return denied;
   const svc = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
   const action = String(body.action ?? 'research');
 
