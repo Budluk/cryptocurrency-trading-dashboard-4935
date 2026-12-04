@@ -97,3 +97,16 @@ para testar o demo.
   `simulated`. O CI não publica Edge Functions: qualquer mudança nessa função
   precisa de deploy manual pela aba **Code** do Supabase (ou `supabase functions
   deploy`), conferindo que o conteúdo publicado bate com o commit.
+
+## Diagnóstico da IA no chat
+
+- O botão **Testar conexão da IA** chama `ai-market-analysis` com a ação
+  `research_ai_diagnostic` e mostra apenas provedor, se houve fallback,
+  horário, duração e o resultado de cada tentativa.
+- A resposta nunca traz chaves, URLs, modelos de outros provedores nem o corpo
+  da resposta do modelo; o gateway gerenciado é pulado para o teste refletir
+  apenas os provedores diretos.
+- Pode ser usado por qualquer sessão autenticada (o botão fica no chat). A aba
+  **Pesquisa** continua restrita a administradores.
+- O teste usa 64 tokens porque modelos de raciocínio podem gastar os primeiros
+  tokens antes de devolver conteúdo.
