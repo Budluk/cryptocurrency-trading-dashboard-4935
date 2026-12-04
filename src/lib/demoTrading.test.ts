@@ -89,13 +89,14 @@ describe('demoTrading storage', () => {
     vi.unstubAllGlobals();
   });
 
-  test('persiste e remove o modo demo', () => {
+  test('modo demo é o padrão e a escolha persiste', () => {
+    expect(readDemoMode()).toBe(true);
+    writeDemoMode(false);
     expect(readDemoMode()).toBe(false);
+    expect(localStorage.getItem(DEMO_MODE_STORAGE_KEY)).toBe('false');
     writeDemoMode(true);
     expect(readDemoMode()).toBe(true);
     expect(localStorage.getItem(DEMO_MODE_STORAGE_KEY)).toBe('true');
-    writeDemoMode(false);
-    expect(readDemoMode()).toBe(false);
   });
 
   test('mantém a alavancagem da posição após reload', () => {

@@ -2242,6 +2242,7 @@ export const MultiAssetTrader = () => {
             <div className="flex items-center gap-2">
               <Switch 
                 checked={isDemoMode} 
+                title={isRunning ? 'Pare o robô para trocar de modo' : undefined}
                 onCheckedChange={(checked) => {
                   writeDemoMode(checked);
                   setIsDemoMode(checked);
@@ -2260,6 +2261,12 @@ export const MultiAssetTrader = () => {
               )}
             </div>
           </div>
+
+          {isRunning && (
+            <p className="text-xs text-muted-foreground px-1">
+              Pare o robô para trocar entre demo e conta real.
+            </p>
+          )}
 
           {/* Real/Testnet Toggle - desabilitado no modo demo */}
           {!isDemoMode && (

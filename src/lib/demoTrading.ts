@@ -182,16 +182,18 @@ function safeStorage(): Storage | null {
   }
 }
 
-/** O modo demo sobrevive a reload; sem storage ele volta ao padrão (real). */
+/**
+ * O modo demo (paper) é o padrão: só sai dele quando o usuário grava "false".
+ * Reload/primeiro acesso nunca abrem a conta real sem escolha explícita.
+ */
 export function readDemoMode(): boolean {
-  return safeStorage()?.getItem(DEMO_MODE_STORAGE_KEY) === "true";
+  return safeStorage()?.getItem(DEMO_MODE_STORAGE_KEY) !== "false";
 }
 
 export function writeDemoMode(enabled: boolean): void {
   const storage = safeStorage();
   if (!storage) return;
-  if (enabled) storage.setItem(DEMO_MODE_STORAGE_KEY, "true");
-  else storage.removeItem(DEMO_MODE_STORAGE_KEY);
+  storage.setItem(DEMO_MODE_STORAGE_KEY, enabled ? "true" : "false");
 }
 
 /**
