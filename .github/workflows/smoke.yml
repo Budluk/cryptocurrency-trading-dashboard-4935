@@ -89,10 +89,13 @@ jobs:
         run: |
           set -euo pipefail
           body='{"market":"B3","symbol":"WINZ26","action":"buy","price":130000,"confidence":75,"qty":1,"atr":300,"rsi":61}'
-          sig=$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$B3_WEBHOOK_SECRET" -binary | base64 -w0)
+          # HMAC v1 assina timestamp.corpo; o timestamp expira em 120 s no webhook.
+          ts=$(date +%s%3N)
+          sig=$(printf '%s' "$ts.$body" | openssl dgst -sha256 -hmac "$B3_WEBHOOK_SECRET" -binary | base64 -w0)
           response=$(curl -fsS -X POST "$SUPABASE_URL/functions/v1/tradingview-webhook" \
             -H "Content-Type: application/json" \
             -H "X-B3-Signature: $sig" \
+            -H "X-B3-Timestamp: $ts" \
             -d "$body")
           printf '%s' "$response" | jq -e '.status == "ignored"'
           echo "- webhook B3 assinado: ignored (sem ordens/sinais gravados)" >> "$GITHUB_STEP_SUMMARY"
