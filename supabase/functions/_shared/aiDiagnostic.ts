@@ -9,7 +9,9 @@ export async function runAiDiagnostic() {
     const response = await aiFetch({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: [{ role: 'user', content: 'Responda apenas OK.' }], max_tokens: 16, stream: false }),
+      // 64 tokens: alguns modelos de raciocínio (ex.: gpt-oss no Groq) gastam
+      // os primeiros tokens no raciocínio e devolveriam conteúdo vazio com 16.
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'Responda apenas OK.' }], max_tokens: 64, stream: false }),
     }, { skipGateway: true, onAttempt: attempt => attempts.push(attempt) });
     if (response.ok) {
       const data = await response.json();
