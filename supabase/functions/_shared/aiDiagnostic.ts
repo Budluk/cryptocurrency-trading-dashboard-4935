@@ -12,7 +12,7 @@ export async function runAiDiagnostic() {
       // 64 tokens: alguns modelos de raciocínio (ex.: gpt-oss no Groq) gastam
       // os primeiros tokens no raciocínio e devolveriam conteúdo vazio com 16.
       body: JSON.stringify({ messages: [{ role: 'user', content: 'Responda apenas OK.' }], max_tokens: 64, stream: false }),
-    }, { skipGateway: true, onAttempt: attempt => attempts.push(attempt) });
+    }, { skipGateway: true, providerTimeoutMs: 8_000, onAttempt: attempt => attempts.push(attempt) });
     if (response.ok) {
       const data = await response.json();
       replied = typeof data?.choices?.[0]?.message?.content === 'string' && data.choices[0].message.content.trim().length > 0;

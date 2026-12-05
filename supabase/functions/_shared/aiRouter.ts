@@ -41,10 +41,11 @@ export function providers(): Provider[] {
   
   // 1. FreeLLMAPI FIRST (per AGENTS.md)
   const free = Deno.env.get('FREELLMAPI_URL');
-  if (free) {
+  const freeEndpoint = free ? normalizeFreeEndpoint(free) : null;
+  if (freeEndpoint) {
     list.push({ 
       name: 'freellmapi', 
-      url: `${free.replace(/\/+$/, '').replace(/\/v1$/, '')}/v1/chat/completions`, 
+      url: freeEndpoint,
       key: Deno.env.get('FREELLMAPI_KEY'), 
       model: Deno.env.get('FREELLMAPI_MODEL') || DEFAULT_MODELS.freellmapi
     });
@@ -73,6 +74,17 @@ export function providers(): Provider[] {
   }
   
   return list;
+}
+
+/** Accept a tunnel root, /v1 or the full completion endpoint; never expose it. */
+export function normalizeFreeEndpoint(value: string): string | null {
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return null;
+    const path = url.pathname.replace(/\/+$/, '');
+    url.pathname = path.endsWith('/v1/chat/completions') ? path : `${path.replace(/\/v1$/, '')}/v1/chat/completions`;
+    return url.toString();
+  } catch { return null; }
 }
 
 export function checkRateLimit(name: string): boolean {
@@ -151,12 +163,14 @@ export type RouterAttempt = { provider: string; outcome: 'success' | 'http_error
 
 export async function aiFetch(
   init: RequestInit,
-  options: { exposeRetryable429?: boolean; skipGateway?: boolean; onAttempt?: (attempt: RouterAttempt) => void } = {},
+  options: { exposeRetryable429?: boolean; skipGateway?: boolean; providerTimeoutMs?: number; onAttempt?: (attempt: RouterAttempt) => void } = {},
 ): Promise<Response> {
   let body: Record<string, unknown> = {};
   try { body = JSON.parse(String(init.body ?? '{}')); } catch { /* keep empty */ }
   
   const availableProviders = providers();
+  const timeoutMs = options.providerTimeoutMs != null && Number.isFinite(options.providerTimeoutMs)
+    ? Math.max(1, Math.min(45_000, Math.floor(options.providerTimeoutMs))) : 45_000;
   let lastRetryable429: { retryAfter: string | null } | null = null;
   
   if (availableProviders.length === 0 && options.skipGateway) return new Response(null, { status: 503 });
@@ -197,7 +211,7 @@ export async function aiFetch(
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...(p.key ? { Authorization: `Bearer ${p.key}` } : {}) },
           body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(45000),
+          signal: AbortSignal.timeout(timeoutMs),
         });
 
         if (res.ok) {
@@ -214,6 +228,7 @@ export async function aiFetch(
         }
 
         if (attempt >= MAX_RETRIES || !isRetryableStatus(res.status)) break;
+        await res.body?.cancel().catch(() => {});
         const delay = retryDelayMs(res.headers, attempt + 1);
         console.warn(`[aiRouter] ${p.name} status=${res.status}, retrying once in ${delay}ms`);
         if (delay > 0) await retrySleep(delay);

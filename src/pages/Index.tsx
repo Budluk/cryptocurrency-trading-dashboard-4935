@@ -1,6 +1,7 @@
 import { BybitPositionsPanel } from "@/components/BybitPositionsPanel";
 import { ExchangeOverviewPanel } from "@/components/ExchangeOverviewPanel";
 import { B3Panel } from "@/components/B3Panel";
+import { DemoEvaluationPanel } from "@/components/DemoEvaluationPanel";
 import { DailyPnLSummary } from "@/components/DailyPnLSummary";
 import { SystemStatusBar } from "@/components/SystemStatusBar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -72,6 +73,10 @@ const Index = () => (
         </TabsContent>
         <TabsContent value="robot" forceMount className="data-[state=inactive]:hidden">
           <LazyMultiAssetTrader />
+          <details className="workspace-disclosure mt-5">
+            <summary>Avaliação demo<ChevronDown className="disclosure-chevron ml-auto h-4 w-4" aria-hidden="true" /></summary>
+            <DemoEvaluationPanel />
+          </details>
         </TabsContent>
         <TabsContent value="history" className="space-y-6">
           <LazyTradeHistoryTimeline />

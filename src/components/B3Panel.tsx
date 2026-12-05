@@ -1,9 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/integrations/supabase/client';
 import { B3_ASSETS, B3Asset, activeContract, isB3SessionOpen, pointsAndValue, latestB3PreEntry } from '@/lib/b3Contracts';
-import { ArrowUpRight, ArrowDownRight } from 'lucide-react';
+import { ArrowUpRight, ArrowDownRight, RefreshCw } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { signalFreshness } from '@/lib/dataFreshness';
 
 type Row = { symbol: string; side: string; price: number; confidence: number; stop_loss: number | null; take_profit: number | null; created_at: string; executed: boolean };
 
@@ -11,8 +14,13 @@ const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', curren
 const time = (s: string) => new Date(s).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
 export const B3Panel = () => {
-  const open = isB3SessionOpen();
-  const { data = [], isLoading, error } = useQuery({
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, []);
+  const open = isB3SessionOpen(new Date(now));
+  const { data = [], isLoading, isFetching, error, dataUpdatedAt, refetch } = useQuery({
     queryKey: ['b3-panel-signals'],
     queryFn: async () => {
       const { data, error } = await supabase.from('b3_signals')
@@ -22,11 +30,13 @@ export const B3Panel = () => {
       return (data ?? []) as Row[];
     },
     refetchInterval: 15000,
+    retry: false,
   });
 
   const card = (asset: B3Asset) => {
     const info = B3_ASSETS[asset];
-    const last = latestB3PreEntry(data, asset);
+    const last = latestB3PreEntry(data, asset, new Date(now));
+    const freshness = last ? signalFreshness(last.created_at, now) : null;
     const sl = last?.stop_loss != null ? pointsAndValue(asset, last.price, last.stop_loss) : null;
     const tp = last?.take_profit != null ? pointsAndValue(asset, last.price, last.take_profit) : null;
     return (
@@ -34,10 +44,13 @@ export const B3Panel = () => {
         <div className="flex items-center justify-between gap-2">
           <div>
             <p className="text-sm text-muted-foreground">{info.name}</p>
-            <p className="text-lg font-semibold">{activeContract(asset) ?? '—'}</p>
+            <p className="text-lg font-semibold">{activeContract(asset, new Date(now)) ?? '—'}</p>
           </div>
           <Badge variant="outline" className="shrink-0">Sem execução</Badge>
         </div>
+        {last && (freshness !== 'recent' || !open || error) && <p role="status" className="text-xs text-warning">
+          {error ? 'Atualização indisponível — mostrando o último sinal recebido.' : !open ? 'Pregão fechado — sinal histórico, não é uma entrada atual.' : freshness === 'invalid' ? 'Horário do sinal inválido — não use como entrada atual.' : 'Sinal com mais de 5 minutos — preço antigo, não use como entrada atual.'}
+        </p>}
         <div role="status" aria-live="polite" className="space-y-1 border-y border-border py-3">
           <p className="text-xs text-muted-foreground">Último sinal pré-entrada</p>
           {last ? (
@@ -68,9 +81,13 @@ export const B3Panel = () => {
         <Badge variant="outline">{open ? 'Pregão aberto' : 'Pregão fechado'} · 09:00–17:50</Badge>
       </CardHeader>
       <CardContent className="space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span>{dataUpdatedAt ? `Última consulta: ${time(new Date(dataUpdatedAt).toISOString())}` : 'Sem consulta concluída'} · preço do sinal, não cotação ao vivo</span>
+          <Button variant="ghost" size="sm" disabled={isFetching} onClick={() => void refetch()}><RefreshCw aria-hidden="true" className={`mr-2 h-4 w-4 ${isFetching ? 'animate-spin' : ''}`} />Atualizar sinais</Button>
+        </div>
         <div className="grid gap-4 sm:grid-cols-2">{card('WIN')}{card('WDO')}</div>
         {isLoading && <p className="text-sm text-muted-foreground">Carregando sinais…</p>}
-        {error && <p className="text-sm text-destructive">Não foi possível carregar os sinais. Entre com uma conta de administrador.</p>}
+        {error && <p role="alert" className="text-sm text-warning">Não foi possível atualizar os sinais. Confira sua conexão e o acesso de administrador; dados anteriores podem estar desatualizados.</p>}
         {data.length > 0 && (
           <div>
             <h3 className="mb-2 text-sm font-semibold">Histórico de sinais</h3>

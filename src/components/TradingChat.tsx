@@ -54,6 +54,7 @@ export function TradingChat() {
   const [diagnosticBusy, setDiagnosticBusy] = useState(false);
   const [diagnostic, setDiagnostic] = useState<{ success: boolean; provider: string | null; fallback: boolean; durationMs: number; checkedAt: string; attempts: { provider: string; outcome: string; status?: number }[] } | null>(null);
   const [diagnosticError, setDiagnosticError] = useState(false);
+  const [chatUnavailable, setChatUnavailable] = useState(false);
   const testAI = async () => {
     setDiagnosticBusy(true); setDiagnosticError(false); setDiagnostic(null);
     try {
@@ -69,7 +70,7 @@ export function TradingChat() {
 
   const load = async () => {
     try { const d = await callTrading({ action: "chat_history" }); setMsgs((d?.messages as Msg[]) || []); }
-    catch (e) { toast.error((e as Error).message); }
+    catch { setChatUnavailable(true); }
   };
 
   useEffect(() => { if (open) { load(); setTimeout(() => inputRef.current?.focus(), 100); } }, [open]);
@@ -104,6 +105,7 @@ export function TradingChat() {
     clearPending();
     setMsgs((m) => [...m, { id: userMsgId, role: "user", content: userContent, research: researching }]);
     setBusy(true);
+    setChatUnavailable(false);
     let simulated = false;
     try {
       if (researching) {
@@ -141,11 +143,12 @@ export function TradingChat() {
           }]);
         }
       }
-    } catch (e) {
+    } catch {
       setMsgs((m) => m.filter((msg) => msg.id !== userMsgId));
       setText(t);
       setFiles(attachments);
-      toast.error((e as Error).message);
+      setChatUnavailable(true);
+      toast.error('O assistente não respondeu. Sua mensagem foi preservada; tente novamente.');
     } finally {
       // Na simulação nada foi gravado: manter as mensagens locais e não recarregar.
       if (!simulated) await load();
@@ -207,11 +210,13 @@ export function TradingChat() {
             <Button variant="outline" size="sm" onClick={testAI} disabled={diagnosticBusy || busy}>
               {diagnosticBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <FlaskConical className="mr-2 h-4 w-4" />}Testar conexão da IA
             </Button>
-            {diagnosticError && <p role="alert" className="text-xs text-destructive">Teste indisponível. Entre com uma conta de administrador e tente novamente.</p>}
+            {diagnosticError && <p role="alert" className="text-xs text-destructive">Teste indisponível. Entre na sua conta e confira a conexão antes de tentar novamente.</p>}
+            {chatUnavailable && <p role="alert" className="text-xs text-warning">Chat indisponível. Confira sua conexão e entre na sua conta; use o teste da IA para verificar os provedores.</p>}
             {diagnostic && <div role="status" className="space-y-1 text-xs text-muted-foreground">
               <p className={diagnostic.success ? 'text-success' : 'text-destructive'}>{diagnostic.success ? `Respondeu: ${diagnostic.provider === 'freellmapi' ? 'FreeLLMAPI' : diagnostic.provider === 'groq' ? 'Groq' : 'OpenAI'}${diagnostic.fallback ? ' (fallback)' : ' (sem fallback)'}` : 'Nenhum dos provedores respondeu.'}</p>
               <p>{diagnostic.attempts.map(a => `${a.provider}: ${a.outcome === 'success' ? 'respondeu' : a.outcome === 'http_error' ? `HTTP ${a.status}` : a.outcome === 'network_error' ? 'falha de conexão' : a.outcome === 'rate_limited' ? 'limite temporário' : 'temporariamente suspenso'}`).join(' · ')}</p>
               <p>{new Date(diagnostic.checkedAt).toLocaleTimeString('pt-BR')} · {(diagnostic.durationMs / 1000).toFixed(1)} s</p>
+              {diagnostic.attempts.some(a => a.provider === 'freellmapi' && a.outcome !== 'success') && <p className="text-warning">FreeLLMAPI indisponível neste teste. Confira se o computador e o túnel estão ligados e se o endereço salvo continua válido.</p>}
             </div>}
           </div>
           {apiAlert && <div className="mx-4 mt-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">{apiAlert}</div>}

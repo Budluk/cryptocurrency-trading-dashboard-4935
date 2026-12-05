@@ -13,3 +13,8 @@
 - B3 pre-entry cards select only unexecuted BUY/SELL signals for the active contract; TradingView examples use condition alerts rather than order-fill placeholders so a fill is not misrepresented as an advance signal.
 
 - Manual chat diagnostics reuse aiRouter with request-local attempt metadata and skip the managed gateway; never return upstream content, URLs or errors, so provider fallbacks can be inspected safely.
+
+- Freshness warnings are display-only and use the signal timestamp, not query completion time; never interpret a successful refresh as a fresh B3 price.
+- Demo evaluation reads only the signed-in user's closed paper trades and computes hypothetical costs separately from the ledger; operational demo cycles do not validate strategy profitability.
+- FreeLLMAPI URLs are normalized centrally for tunnel roots, /v1 and full completion endpoints; diagnostics use shorter provider timeouts without changing normal chat timeouts.
+- The public B3 Cloudflare relay validates the edge-provided TradingView source IP and a bounded B3-only payload before signing, and never returns upstream bodies; source filtering identifies the service, not the TradingView account.
