@@ -48,7 +48,7 @@
 - [x] `B3_WEBHOOK_SECRET` configurado no GitHub Actions em 29/11/2026 (00:59 UTC), sem exposição do valor; o `Daily Smoke` #7 confirmou a assinatura B3.
 
 ## Modo demo operacional (implementado em 27/11/2026)
-- [x] Modo persistente (`trading-demo-mode`): um reload não restaura o robô em conta real; badge **Demo (paper)** e botão **Rodar 1 ciclo** para teste imediato.
+- [x] Modo persistente (`trading-demo-mode`): o demo é o padrão (primeiro acesso e reload abrem em paper; só a chave desligada explicitamente vai para a conta real), badge **Demo (paper)** e botão **Rodar 1 ciclo** para teste imediato.
 - [x] Ledger paper consistente: margem debitada na abertura, `demo_positions` marcada como fechada com `close_reason`, `demo_trades` com PnL realizado, saldo/PnL gravados com checagem de erro e reset que fecha posições. Alavancagem preservada no `localStorage` (a tabela não tem essa coluna).
 - [x] Isolamento total: demo não chama `place_order`, `set_trading_stop`, smart exits, pyramiding, ordens armadas, limpeza de órfãs, sincronização de PnL real nem leitura de saldo real/posições na inicialização (inclusive `useManualTradeTracker`).
 - [x] Ciclo demo determinístico: `Rodar 1 ciclo` funciona com o robô parado, ignora horários bloqueados e não depende de crédito de IA; sinal, SL/TP e margem vêm de `planDemoTrade`.

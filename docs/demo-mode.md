@@ -5,7 +5,8 @@ real: sinal → decisão → ordem simulada → posição → stop/take profit �
 
 ## Como usar
 
-1. Aba **Robô** → ligue **Modo Demo (paper)**.
+1. Aba **Robô** → o **Modo Demo (paper)** já vem ligado. Se estiver
+   desligado, ligue a chave (pare o robô antes, se ele estiver rodando).
 2. O saldo virtual começa em **$20** (ou usa o saldo já existente da conta demo).
 3. Clique em **Iniciar robô** para o loop de 60 s, ou em **Rodar 1 ciclo** para
    disparar um ciclo imediato enquanto testa.
@@ -14,8 +15,10 @@ real: sinal → decisão → ordem simulada → posição → stop/take profit �
    **Conta Demo** (até 10 posições).
 5. **Reset** ao lado do switch restaura $20 e fecha as posições paper.
 
-O modo fica salvo no `localStorage` (`trading-demo-mode`). Depois de recarregar a
-página, o robô volta em demo — nunca em "conta real" por acidente.
+O demo é o **padrão**: sem escolha gravada, o robô abre em demo. A escolha fica
+salva no `localStorage` (`trading-demo-mode`); desligar a chave grava `false` e
+passa para a conta real. Depois de recarregar a página, o robô mantém o modo
+escolhido — nunca cai em "conta real" por acidente.
 
 ## O que é simulado
 
