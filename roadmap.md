@@ -2,9 +2,10 @@
 
 ## Confiabilidade e validação (05/12/2026)
 - [ ] Conectar e validar um alerta TradingView B3 real — autorização Cloudflare recusada; nenhuma publicação externa será feita sem autorização.
-- [ ] Conferir FreeLLMAPI e fallback; corrigir falhas locais e indicar indisponibilidade sem expor segredos.
-- [ ] Validar o fluxo demo sem ordens reais e preparar avaliação de resultados/custos sem prometer rentabilidade.
-- [ ] Mostrar aviso de sinal/preço antigo e falha de atualização no painel B3.
+- [x] FreeLLMAPI: endereço normalizado, teste com limite de 8 s e aviso no chat sem expor segredos; resposta real depende do seu computador e túnel ligados.
+- [x] Avaliação demo com custos hipotéticos, queda acumulada e sequência de perdas (testada; leitura real exige login).
+- [x] Painel B3 avisa sinal com mais de 5 min, pregão fechado e falha de atualização.
+- [x] Intermediário Cloudflare aceita apenas origens oficiais do TradingView e alertas B3 válidos (testado).
 
 ## Correção dos erros do preview
 - [x] Tipos das análises com envelope (`ComprehensiveAIEnvelope`) e falhas tratadas retornando cache/nulo; painel validado por typecheck, lint, Vitest e E2E sem ordens reais
