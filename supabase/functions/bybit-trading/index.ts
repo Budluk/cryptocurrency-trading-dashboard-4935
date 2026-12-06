@@ -5,12 +5,32 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+// CORS: restringir origens se ALLOWED_ORIGINS estiver configurado (separado por vírgula).
+const ALLOWED_ORIGINS = (Deno.env.get('ALLOWED_ORIGINS') || '')
+  .split(',').map((s) => s.trim()).filter(Boolean);
+function isOriginAllowed(req: Request): boolean {
+  const origin = req.headers.get('Origin');
+  if (!origin) return true; // server-to-server
+  return ALLOWED_ORIGINS.length === 0 || ALLOWED_ORIGINS.includes(origin);
+}
+
 const BYBIT_API_KEY = Deno.env.get('BYBIT_API_KEY') || '';
 const BYBIT_API_SECRET = Deno.env.get('BYBIT_API_SECRET') || '';
 import { handleTradingChat } from "../_shared/tradingChat.ts";
 console.log('[bybit-trading] build v29-chat');
 const RECV_WINDOW = "30000";
-const BYBIT_BASE_URLS = ["https://api.bybit.com", "https://api.bytick.com"];
+
+// Fail-safe: modo definido no servidor. Sem BYBIT_ENV=live, NUNCA usa a mainnet.
+const BYBIT_ENV = (Deno.env.get('BYBIT_ENV') || 'testnet').toLowerCase();
+const IS_TESTNET = BYBIT_ENV !== 'live';
+const BYBIT_BASE_URLS = IS_TESTNET
+  ? ["https://api-testnet.bybit.com"]
+  : ["https://api.bybit.com", "https://api.bytick.com"];
+
+// Ações que movem dinheiro ou alteram a conta.
+const WRITE_ACTIONS = new Set([
+  'place_order', 'close_position', 'set_leverage', 'set_trading_stop',
+]);
 
 // Typed transient error for deterministic classification
 class BybitTransientError extends Error {
@@ -36,6 +56,13 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
   }
+
+  if (!isOriginAllowed(req)) {
+    return new Response(JSON.stringify({ error: 'Origin not allowed' }), {
+      status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+  }
+
   const peek = await req.clone().json().catch(() => ({}));
   if (peek?.action === 'rsa_public_key') {
     try {
@@ -53,21 +80,44 @@ Deno.serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
     );
 
+    // Autenticação OBRIGATÓRIA: identidade vem do JWT, nunca do corpo.
     let userId: string | null = null;
     if (authHeader?.startsWith('Bearer ')) {
-      const { data: userData } = await supabaseClient.auth.getUser(authHeader.replace('Bearer ', ''));
-      userId = userData?.user?.id || null;
+      const { data: userData, error: authError } = await supabaseClient.auth.getUser(authHeader.replace('Bearer ', ''));
+      if (authError || !userData?.user) {
+        return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+          status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+      userId = userData.user.id;
+    } else {
+      return new Response(JSON.stringify({ error: 'Authorization header required' }), {
+        status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
     }
 
-    console.log(`Bybit MAINNET request - user: ${userId || 'anonymous'}`);
+    console.log(`Bybit ${BYBIT_ENV.toUpperCase()} request - user: ${userId}`);
 
     const body = await req.json();
-    const { action, params: nestedParams, userId: bodyUserId, ...restParams } = body;
-    
-    if (!userId && bodyUserId) userId = bodyUserId;
+    const { action, params: nestedParams, userId: bodyUserId, confirm_live: _confirmLive, ...restParams } = body;
+
+    // Rejeitar userId enviado pelo cliente (previne cross-tenant).
+    if (bodyUserId && bodyUserId !== userId) {
+      return new Response(JSON.stringify({ error: 'userId não confere com o usuário autenticado' }), {
+        status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
+    // Em mainnet, ordens exigem confirmação explícita.
+    if (!IS_TESTNET && action && WRITE_ACTIONS.has(action) && body.confirm_live !== true) {
+      return new Response(JSON.stringify({ error: 'Modo mainnet exige confirm_live=true para ordens' }), {
+        status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
     const params = nestedParams || restParams;
-    
-    console.log(`Bybit MAINNET - Action: ${action} - User: ${userId || 'anonymous'}`);
+
+    console.log(`Bybit ${BYBIT_ENV.toUpperCase()} - Action: ${action} - User: ${userId} - Testnet: ${IS_TESTNET}`);
 
     const result = await runAction(action, params);
 
