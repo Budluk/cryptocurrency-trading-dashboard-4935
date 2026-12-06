@@ -4,7 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/integrations/supabase/client';
 import { B3_ASSETS, B3Asset, activeContract, isB3SessionOpen, pointsAndValue, latestB3PreEntry } from '@/lib/b3Contracts';
-import { ArrowUpRight, ArrowDownRight, RefreshCw } from 'lucide-react';
+import { ArrowUpRight, ArrowDownRight, RefreshCw, FlaskConical, Wallet } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { signalFreshness } from '@/lib/dataFreshness';
 
@@ -15,6 +15,12 @@ const time = (s: string) => new Date(s).toLocaleString('pt-BR', { timeZone: 'Ame
 
 export const B3Panel = () => {
   const [now, setNow] = useState(() => Date.now());
+  // Modo da conta B3 salvo no navegador; a B3 só gera sinais, nunca envia ordens.
+  const [b3Demo, setB3Demo] = useState(() => localStorage.getItem('b3_account_mode') !== 'real');
+  const changeB3Demo = (demo: boolean) => {
+    localStorage.setItem('b3_account_mode', demo ? 'demo' : 'real');
+    setB3Demo(demo);
+  };
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 15_000);
     return () => clearInterval(timer);
@@ -78,7 +84,19 @@ export const B3Panel = () => {
     <Card aria-label="Mini índice e mini dólar" className="workspace-card">
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
         <CardTitle className="text-lg">Mini índice e mini dólar</CardTitle>
-        <Badge variant="outline">{open ? 'Pregão aberto' : 'Pregão fechado'} · 09:00–17:50</Badge>
+        <div className="flex items-center gap-2">
+          <Badge variant="outline">{open ? 'Pregão aberto' : 'Pregão fechado'} · 09:00–17:50</Badge>
+          <Badge variant={b3Demo ? 'outline' : 'destructive'}>{b3Demo ? 'Demo' : 'Conta real'}</Badge>
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label={b3Demo ? 'Mudar B3 para conta real' : 'Mudar B3 para conta demo'}
+            title={b3Demo ? 'Mudar para conta real' : 'Mudar para conta demo'}
+            onClick={() => changeB3Demo(!b3Demo)}
+          >
+            {b3Demo ? <FlaskConical className="h-4 w-4 text-primary" /> : <Wallet className="h-4 w-4 text-destructive" />}
+          </Button>
+        </div>
       </CardHeader>
       <CardContent className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">

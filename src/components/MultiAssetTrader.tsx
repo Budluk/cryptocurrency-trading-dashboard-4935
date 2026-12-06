@@ -2182,12 +2182,34 @@ export const MultiAssetTrader = () => {
 
   const mlOptimalPatterns = asMlOptimalPatterns(mlConfig?.optimal_patterns);
 
+  const changeDemoMode = (checked: boolean) => {
+    writeDemoMode(checked);
+    setIsDemoMode(checked);
+    setIsTestnet(false);
+    setIsRunning(false);
+    orphanCleanupDoneRef.current = false;
+    if (checked) void loadDemoAccount();
+    else void persistTraderStopped();
+  };
+
   return (
     <div className="space-y-4">
       <div className="robot-controls">
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <div><h2 className="text-xl font-semibold">Robô de trading</h2><p className="mt-1 text-sm text-muted-foreground">{isRunning ? 'Em operação' : 'Parado'} · {cycleCount} ciclos</p></div>
-          <Badge variant={isDemoMode || isTestnet ? "outline" : "destructive"}>{isDemoMode ? 'Demo (paper)' : isTestnet ? 'Testnet' : 'Conta real'}</Badge>
+          <div className="flex items-center gap-2">
+            <Badge variant={isDemoMode || isTestnet ? "outline" : "destructive"}>{isDemoMode ? 'Demo (paper)' : isTestnet ? 'Testnet' : 'Conta real'}</Badge>
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label={isDemoMode ? 'Mudar cripto para conta real' : 'Mudar cripto para conta demo'}
+              title={isRunning ? 'Pare o robô para trocar de conta' : isDemoMode ? 'Mudar para conta real' : 'Mudar para conta demo'}
+              disabled={isRunning}
+              onClick={() => changeDemoMode(!isDemoMode)}
+            >
+              {isDemoMode ? <FlaskConical className="h-4 w-4 text-primary" /> : <Wallet className="h-4 w-4 text-destructive" />}
+            </Button>
+          </div>
         </div>
 
         {/* Status Cards */}
@@ -2243,15 +2265,7 @@ export const MultiAssetTrader = () => {
               <Switch 
                 checked={isDemoMode} 
                 title={isRunning ? 'Pare o robô para trocar de modo' : undefined}
-                onCheckedChange={(checked) => {
-                  writeDemoMode(checked);
-                  setIsDemoMode(checked);
-                  setIsTestnet(false);
-                  setIsRunning(false);
-                  orphanCleanupDoneRef.current = false;
-                  if (checked) void loadDemoAccount();
-                  else void persistTraderStopped();
-                }}
+                onCheckedChange={changeDemoMode}
                 disabled={isRunning} 
               />
               {isDemoMode && (
