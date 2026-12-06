@@ -10,23 +10,35 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { AlertTriangleIcon, BellIcon, PlusIcon, Settings2Icon, VolumeXIcon, Volume2Icon } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import type { Json } from "@/integrations/supabase/types";
 import { useToast } from "@/hooks/use-toast";
+interface AlertConditions {
+  threshold: number;
+  [key: string]: Json;
+}
+interface AlertNotifications {
+  email: boolean;
+  push: boolean;
+  sound: boolean;
+  [key: string]: Json;
+}
 interface AlertConfig {
   id: string;
   name: string;
   symbol: string;
   alert_type: string;
-  conditions: any;
+  conditions: AlertConditions;
   is_active: boolean;
-  notifications: any;
+  notifications: AlertNotifications;
   created_at: string;
 }
+type NewAlert = Omit<AlertConfig, 'id' | 'created_at' | 'is_active'>;
 interface TriggeredAlert {
   id: string;
   message: string;
   triggered_at: string;
   is_read: boolean;
-  trigger_data: any;
+  trigger_data: Record<string, unknown>;
 }
 const SmartAlerts = () => {
   const [isCreating, setIsCreating] = useState(false);
@@ -64,7 +76,8 @@ const SmartAlerts = () => {
       if (error) throw error;
       return data.map(item => ({
         ...item,
-        notifications: item.notifications as any
+        conditions: item.conditions as unknown as AlertConditions,
+        notifications: item.notifications as AlertNotifications
       })) as AlertConfig[];
     },
     refetchInterval: false // DESABILITADO
@@ -90,11 +103,13 @@ const SmartAlerts = () => {
 
   // Create alert mutation
   const createAlert = useMutation({
-    mutationFn: async (alertData: any) => {
+    mutationFn: async (alertData: NewAlert) => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) throw new Error('Entre na conta para criar alertas.');
       const {
         data,
         error
-      } = await supabase.from('trading_alerts_config').insert([alertData]).select().single();
+      } = await supabase.from('trading_alerts_config').insert([{ ...alertData, user_id: user.id }]).select().single();
       if (error) throw error;
       return data;
     },
@@ -121,7 +136,7 @@ const SmartAlerts = () => {
         description: "Seu alerta inteligente está ativo e monitorando o mercado."
       });
     },
-    onError: (error: any) => {
+    onError: (error: Error) => {
       toast({
         title: "Erro ao criar alerta",
         description: error.message,

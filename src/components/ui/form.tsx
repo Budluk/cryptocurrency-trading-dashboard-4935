@@ -165,6 +165,7 @@ const FormMessage = React.forwardRef<
 FormMessage.displayName = "FormMessage"
 
 export {
+  // eslint-disable-next-line react-refresh/only-export-components -- useFormField é hook auxiliar estável do shadcn/ui; movê-lo exigiria alterar consumidores fora do escopo.
   useFormField,
   Form,
   FormItem,

@@ -5,7 +5,7 @@ import reactRefresh from "eslint-plugin-react-refresh";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["dist"] },
+  { ignores: ["dist", "*timestamp-*"] },
   {
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     files: ["**/*.{ts,tsx}"],
@@ -24,6 +24,40 @@ export default tseslint.config(
         { allowConstantExport: true },
       ],
       "@typescript-eslint/no-unused-vars": "off",
+      // Dívida legada quitada: payloads dinâmicos usam tipos locais/`unknown`.
+      // Deno continua com exceção explícita mais abaixo.
+      "@typescript-eslint/no-explicit-any": "error",
+    },
+  },
+  {
+    // Barreira explícita nos módulos de risco e agentes (além da regra global).
+    files: [
+      "src/config/riskLimits.ts",
+      "src/hooks/useSignalGateway.ts",
+      "src/hooks/useTradingCalculations.tsx",
+      "supabase/functions/_shared/agentLoop.ts",
+      "supabase/functions/_shared/autonomousAgent.ts",
+      "supabase/functions/_shared/autonomousPrompt.ts",
+      "supabase/functions/_shared/autonomousRisk.ts",
+      "supabase/functions/_shared/indicators.ts",
+    ],
+    rules: {
+      "@typescript-eslint/no-explicit-any": "error",
+    },
+  },
+  {
+    // Código Deno lida com JSON externo dinâmico: `any` é explícito e aceito
+    // aqui.
+    files: ["supabase/functions/**/*.ts"],
+    rules: {
+      "@typescript-eslint/no-explicit-any": "off",
+    },
+  },
+  {
+    // Config do Tailwind é CommonJS por design do loadConfig.
+    files: ["tailwind.config.ts"],
+    rules: {
+      "@typescript-eslint/no-require-imports": "off",
     },
   }
 );

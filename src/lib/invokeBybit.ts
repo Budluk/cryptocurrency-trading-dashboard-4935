@@ -1,12 +1,49 @@
 import { supabase } from '@/integrations/supabase/client';
 
-export interface BybitResponse<T = any> {
+/**
+ * Payload dinâmico da Bybit: pode chegar como objeto com `list` ou como array.
+ * Os campos abaixo preservam o formato consumido pelos callers sem usar `any`.
+ */
+export interface BybitPayload {
+  [key: string]: unknown;
+  list?: BybitPayload[];
+  symbol: string;
+  side: string;
+  size: string;
+  avgPrice: string;
+  markPrice: string;
+  leverage: string;
+  unrealisedPnl: string;
+  createdTime: string;
+  filter(predicate: (value: BybitPayload, index: number, array: BybitPayload[]) => boolean): BybitPayload[];
+  map<U>(callback: (value: BybitPayload, index: number, array: BybitPayload[]) => U): U[];
+  sort(compare: (a: BybitPayload, b: BybitPayload) => number): BybitPayload[];
+  slice(start?: number, end?: number): BybitPayload[];
+}
+
+export interface BybitResponse<T = BybitPayload> {
   success: boolean;
   data?: T;
   transient?: boolean;
   code?: string;
   error?: string;
   retryAfterMs?: number;
+}
+
+interface BybitEnvelope {
+  success?: boolean;
+  transient?: boolean;
+  code?: string;
+  error?: string;
+  retryAfterMs?: number;
+}
+
+function getErrorMessage(err: unknown): string {
+  if (err !== null && typeof err === 'object' && 'message' in err) {
+    const message = err.message;
+    if (typeof message === 'string' && message) return message;
+  }
+  return String(err);
 }
 
 // Cooldown tracker: prevents hammering Bybit after transient failures
@@ -38,9 +75,9 @@ function setCooldown(action: string, ms: number): void {
  * - Returns typed response with `transient` flag.
  * - Applies local cooldown after transient failure to reduce API pressure.
  */
-export async function invokeBybit<T = any>(
+export async function invokeBybit<T = BybitPayload>(
   action: string,
-  params: Record<string, any> = {},
+  params: Record<string, unknown> = {},
   options?: { isTestnet?: boolean; skipCooldown?: boolean }
 ): Promise<BybitResponse<T>> {
   const { isTestnet = false, skipCooldown = false } = options || {};
@@ -74,22 +111,23 @@ export async function invokeBybit<T = any>(
     }
 
     // Transient upstream error (classified by edge function)
-    if (data && !data.success && data.transient) {
-      console.warn(`[invokeBybit] Transient: ${action} → ${data.code}: ${data.error}`);
-      setCooldown(action, data.retryAfterMs || DEFAULT_COOLDOWN_MS);
+    const payload = data as BybitEnvelope | null | undefined;
+    if (payload && !payload.success && payload.transient) {
+      console.warn(`[invokeBybit] Transient: ${action} → ${payload.code}: ${payload.error}`);
+      setCooldown(action, payload.retryAfterMs || DEFAULT_COOLDOWN_MS);
       return data as BybitResponse<T>;
     }
 
     // Normal response (success or non-transient error)
     return data as BybitResponse<T>;
-  } catch (err: any) {
+  } catch (err) {
     console.error(`[invokeBybit] Unexpected error for ${action}:`, err);
     setCooldown(action, DEFAULT_COOLDOWN_MS);
     return {
       success: false,
       transient: true,
       code: 'CLIENT_ERROR',
-      error: err?.message || String(err),
+      error: getErrorMessage(err),
       retryAfterMs: DEFAULT_COOLDOWN_MS,
     };
   }

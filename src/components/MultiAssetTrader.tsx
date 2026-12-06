@@ -1,3 +1,5 @@
+import { ROBOT_RISK, isBlockedHourUtc, isRobotBlacklisted, maxNotionalForRisk, capLeverage } from '@/config/robotRiskParams';
+import { getGatewaySignal } from '@/hooks/useSignalGateway';
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -6,6 +8,7 @@ import { Progress } from "@/components/ui/progress";
 import { Play, Square, Zap, DollarSign, TrendingUp, Target, Network, Brain, ShieldAlert, Clock, Wallet, Crosshair, Sparkles, FlaskConical } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/integrations/supabase/client";
+import type { Json } from "@/integrations/supabase/types";
 import { usePositions } from "@/contexts/PositionsContext";
 import { useSmartExitManager } from "@/hooks/useSmartExitManager";
 import { useContinuousMLTraining } from "@/hooks/useContinuousMLTraining";
@@ -17,7 +20,8 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { useCorrelationAnalysis } from "@/hooks/useCorrelationAnalysis";
 import { useAdvancedRiskManager } from "@/hooks/useAdvancedRiskManager";
-import { getUserId } from "@/lib/anonymousUser";
+import { getUserId, getUserIdOrNull } from "@/lib/anonymousUser";
+import { calculateTradePnl } from "@/lib/tradePnl";
 import { AntiLossMonitor } from "./AntiLossMonitor";
 import { useDataDrivenStrategy } from "@/hooks/useDataDrivenStrategy";
 import { useArmedOrders } from "@/hooks/useArmedOrders";
@@ -32,6 +36,8 @@ import { RiskPresetSelector } from "./RiskPresetSelector";
 import { GateAuditTable } from "./GateAuditTable";
 import { getRiskRule, getCurrentPreset } from "@/config/qualityRiskConfig";
 import { recordGateAudit } from "@/lib/gateAudit";
+import { planDemoTrade, readDemoMode, writeDemoMode } from "@/lib/demoTrading";
+import { OpenPositionsChart } from "./OpenPositionsChart";
 
 interface Trade {
   symbol: string;
@@ -42,17 +48,123 @@ interface Trade {
   timestamp: string;
 }
 
+// Tipos locais para payloads dinâmicos (Bybit/edge functions), sem recorrer a `any`.
+interface MlOptimalPatterns {
+  pyramiding?: { maxLevels?: number; threshold?: number };
+  criticalWarnings?: string[];
+  symbolsToAvoid?: string[];
+}
+
+interface MlConfigState {
+  is_enabled?: boolean;
+  trades_analyzed?: number | null;
+  confidence_score?: number | null;
+  recommended_leverage?: number | null;
+  recommended_stop_loss_pct?: number | null;
+  recommended_take_profit_pct?: number | null;
+  optimal_patterns?: MlOptimalPatterns | Json | null;
+}
+
+interface ComprehensiveAIAnalysis {
+  compositeScore: number;
+  scalpingConfig: {
+    action: 'buy' | 'sell' | 'wait';
+    confidence: number;
+    support5m: number;
+    resistance5m: number;
+  };
+  technical: {
+    m1: {
+      signal: string;
+      rsi: number;
+      score: number;
+      emaCrossover?: string;
+      volumeAboveAvg?: boolean;
+      volumeRatio?: number;
+      isLateral?: boolean;
+      priceAboveVwap?: boolean;
+      priceBelowVwap?: boolean;
+      ema?: { ema9: number; ema21: number; ema50: number };
+      vwap?: number;
+      macd?: { histogram: number };
+    };
+    m5: {
+      trend: string;
+      support: number;
+      resistance: number;
+      emaCrossover?: string;
+      isLateral?: boolean;
+      rsi?: number;
+    };
+    m15?: { trend: string };
+    alignment: string;
+  };
+  sentiment: { fearGreedIndex: number; signal: string };
+  onChain: { signal: string; fundingRate: number };
+}
+
+interface BybitTicker {
+  symbol: string;
+  lastPrice?: string;
+  price24hPcnt?: string;
+  turnover24h?: string;
+  bid1Price?: string;
+  ask1Price?: string;
+  highPrice24h?: string;
+  lowPrice24h?: string;
+}
+
+interface BybitInstrument {
+  symbol: string;
+  status?: string;
+  quoteCoin?: string;
+  leverageFilter?: { maxLeverage?: string };
+  lotSizeFilter?: { minOrderQty?: string; qtyStep?: string; maxOrderQty?: string };
+}
+
+interface BybitPosition {
+  symbol: string;
+  side: string;
+  size: string;
+  markPrice: string;
+  unrealisedPnl: string;
+  avgPrice: string;
+  leverage: string;
+}
+
+interface BybitClosedPnl {
+  symbol: string;
+  updatedTime: string;
+  closedPnl: string;
+  execType?: string;
+}
+
+function asMlOptimalPatterns(value: unknown): MlOptimalPatterns | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return value as MlOptimalPatterns;
+}
+
+function isUnknownRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 export const MultiAssetTrader = () => {
   const [isRunning, setIsRunning] = useState(false);
   const tradingLockRef = useRef(false);
   const [isTestnet, setIsTestnet] = useState(false);
-  const [isDemoMode, setIsDemoMode] = useState(false); // 🆕 MODO DEMO
+  // Modo demo persistente: um reload nunca pode voltar para "conta real".
+  const initialDemoModeRef = useRef(readDemoMode());
+  const [isDemoMode, setIsDemoMode] = useState(() => initialDemoModeRef.current);
+  // Ref sincronizada no render: a inicialização assíncrona precisa enxergar o
+  // toggle de demo imediatamente, antes que uma leitura real chegue a ser enviada.
+  const isDemoModeRef = useRef(isDemoMode);
+  isDemoModeRef.current = isDemoMode;
   const [activeTrades, setActiveTrades] = useState<Trade[]>([]);
   const [totalPnL, setTotalPnL] = useState(0);
   const [cycleCount, setCycleCount] = useState(0);
   const [dailyPnL, setDailyPnL] = useState(0);
   const [consecutiveLosses, setConsecutiveLosses] = useState(0);
-  const [mlConfig, setMlConfig] = useState<any>(null);
+  const [mlConfig, setMlConfig] = useState<MlConfigState | null>(null);
   const { toast } = useToast();
   // 🔍 Diagnóstico de gates do último ciclo
   const [gateDiagnostics, setGateDiagnostics] = useState<{
@@ -64,6 +176,7 @@ export const MultiAssetTrader = () => {
   
   // 🆕 Hook Demo Trading
   const {
+    demoAccount,
     demoBalance,
     demoPositions,
     demoPnL,
@@ -143,7 +256,7 @@ export const MultiAssetTrader = () => {
   } = useMarketIntelligence();
   
   // 🎓 Manual Trade Tracker - IA aprende com todas as suas operações
-  const { markAsBotOpened, manualTradesCount } = useManualTradeTracker(isTestnet, true);
+  const { markAsBotOpened, manualTradesCount } = useManualTradeTracker(isTestnet, true, isDemoMode);
   
   // 🔄 Auto ML Sync - Sincroniza automaticamente com histórico Bybit
   const { 
@@ -165,8 +278,8 @@ export const MultiAssetTrader = () => {
   } = useMLAutoCorrector();
   
   // AI cache for comprehensive analysis
-  const aiAnalysisCache = useRef<Map<string, { data: any; timestamp: number }>>(new Map());
-  const instrumentsCache = useRef<{ data: any[]; timestamp: number }>({ data: [], timestamp: 0 });
+  const aiAnalysisCache = useRef<Map<string, { data: ComprehensiveAIAnalysis | null; timestamp: number }>>(new Map());
+  const instrumentsCache = useRef<{ data: BybitInstrument[]; timestamp: number }>({ data: [], timestamp: 0 });
   const INSTRUMENTS_CACHE_TTL = 300000; // 5 min — instruments rarely change
   const { calculateExposure, classifyVolatilityRisk, getAdaptiveTrailingConfig: getAdvancedTrailing, checkAssetCorrelation, getProtectProfitLevel } = useAdvancedRiskManager();
   
@@ -176,7 +289,7 @@ export const MultiAssetTrader = () => {
 
   // Configurações
   const [maxOpenPositions, setMaxOpenPositions] = useState(200);
-  const MAX_CONSECUTIVE_LOSSES = 5;
+  const MAX_CONSECUTIVE_LOSSES = ROBOT_RISK.maxConsecutiveLosses;
   const [historicalWinRate, setHistoricalWinRate] = useState(50);
   
   // Opções avançadas
@@ -227,7 +340,7 @@ export const MultiAssetTrader = () => {
             entry_price: trade.entry_price,
             exit_price: trade.exit_price || trade.current_price || trade.entry_price,
             realized_pnl: trade.realized_pnl || 0,
-            leverage: trade.leverage || 10,
+            leverage: trade.leverage || ROBOT_RISK.leverageMax,
             volatility: trade.volatility || 2,
             confidence: trade.confidence || 50,
             close_reason: trade.close_reason || 'UNKNOWN',
@@ -239,7 +352,7 @@ export const MultiAssetTrader = () => {
           recordTradeResult(
             trade.symbol,
             trade.side,
-            trade.leverage || 10,
+            trade.leverage || ROBOT_RISK.leverageMax,
             trade.realized_pnl || 0,
             trade.volatility || undefined // Passar volatilidade para análise
           );
@@ -251,15 +364,22 @@ export const MultiAssetTrader = () => {
       const wins = recent20.filter(t => (t.realized_pnl || 0) > 0).length;
       setHistoricalWinRate((wins / recent20.length) * 100);
     }
-  }, [closedPositions, addTradeToBuffer]);
+  }, [closedPositions, addTradeToBuffer, recordTradeResult]);
 
   // Carregar saldo inicial e treinar IA
   useEffect(() => {
     const init = async () => {
       console.log('🔄 Inicializando trader...');
-      await syncBybitBalance();
-      await syncOpenPositions();
-      await fetchTop10VolatileAssets();
+      // No demo não lemos nem a conta real: saldo e posições vêm do ledger paper.
+      // Cada chamada é revalidada porque o toggle pode acontecer enquanto a
+      // inicialização assíncrona ainda está em voo.
+      if (!isDemoModeRef.current) {
+        if (!isDemoModeRef.current) await syncBybitBalance();
+        if (!isDemoModeRef.current) await syncOpenPositions();
+        if (!isDemoModeRef.current) await fetchTop10VolatileAssets();
+      } else {
+        console.log('🎮 [DEMO] Sincronização com a exchange real ignorada');
+      }
       
       // 🤖 Treinar IA automaticamente com histórico Bybit
       try {
@@ -276,12 +396,16 @@ export const MultiAssetTrader = () => {
       console.log('✅ Inicialização completa');
     };
     init();
+    // Inicialização intencionalmente única: as funções de sync do hook trocam de
+    // identidade a cada atualização de saldo/posições e repeti-las geraria um ciclo.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- efeito de montagem; syncs com identidade instável não devem reiniciá-lo
   }, [trainOnWinningPatterns, loadHistoricalPatterns]);
 
   // Restaurar estado e garantir config existe
   useEffect(() => {
     const restoreTraderState = async () => {
       const userId = await getUserId();
+      const authenticatedUserId = await getUserIdOrNull();
       console.log('👤 User ID:', userId);
       
       // Carregar ML config
@@ -303,20 +427,25 @@ export const MultiAssetTrader = () => {
         .eq('user_id', userId)
         .maybeSingle();
 
-      // Se não existe config, criar uma
+      // Se não existe config, criar uma apenas com sessão autenticada.
+      // Sem sessão, o RLS bloqueia o INSERT; o robô segue em modo local.
       if (!config) {
-        console.log('📝 Criando config para usuário...');
-        const { data: newConfig, error } = await supabase.from('auto_trader_config').insert({
-          user_id: userId,
-          trader_is_running: false,
-          is_active: false,
-          min_confidence: 50,
-          leverage_max: 25
-        }).select().single();
-        
-        if (!error && newConfig) {
-          config = newConfig;
-          console.log('✅ Config criada');
+        if (!authenticatedUserId) {
+          console.info('📝 Sem sessão Supabase: config do trader mantida apenas localmente.');
+        } else {
+          console.log('📝 Criando config para usuário...');
+          const { data: newConfig, error } = await supabase.from('auto_trader_config').insert({
+            user_id: authenticatedUserId,
+            trader_is_running: false,
+            is_active: false,
+            min_confidence: 50,
+            leverage_max: ROBOT_RISK.leverageMax
+          }).select().single();
+
+          if (!error && newConfig) {
+            config = newConfig;
+            console.log('✅ Config criada');
+          }
         }
       }
 
@@ -325,18 +454,20 @@ export const MultiAssetTrader = () => {
         if (Date.now() - lastActivity < 10 * 60 * 1000) { // 10 min tolerance
           setIsRunning(true);
           toast({ title: "🔄 Trader Restaurado", description: "Operações continuam automaticamente" });
-        } else {
-          await supabase.from('auto_trader_config').update({ trader_is_running: false }).eq('user_id', userId);
+        } else if (authenticatedUserId) {
+          await supabase.from('auto_trader_config').update({ trader_is_running: false }).eq('user_id', authenticatedUserId);
         }
       }
       
       console.log('📊 Estado trader:', config?.trader_is_running ? 'ATIVO' : 'PARADO');
     };
     restoreTraderState();
-  }, []);
+  }, [toast]);
 
   // Sincronizar PnL de posições fechadas com Bybit e registrar no anti-loss
   const syncClosedPositionsPnL = useCallback(async () => {
+    // Ledger demo é fechado pelo hook paper; não consultar posições reais.
+    if (isDemoMode) return;
     try {
       const userId = await getUserId();
       
@@ -380,7 +511,7 @@ export const MultiAssetTrader = () => {
         let closeReason = 'UNKNOWN';
 
         // 1. Tentar encontrar no Bybit por símbolo + tempo
-        const symbolMatches = pnlList.filter((p: any) => p.symbol === pos.symbol);
+        const symbolMatches = pnlList.filter((p: BybitClosedPnl) => p.symbol === pos.symbol);
         
         if (symbolMatches.length > 0 && pos.closed_at) {
           const posCloseTime = new Date(pos.closed_at).getTime();
@@ -410,16 +541,12 @@ export const MultiAssetTrader = () => {
           const entryPrice = parseFloat(String(pos.entry_price));
           const exitPrice = parseFloat(String(pos.exit_price));
           const qty = parseFloat(String(pos.qty));
-          const leverage = pos.leverage || 1;
-          
-          if (pos.side === 'Buy') {
-            // Long: lucro quando preço sobe
-            realizedPnl = (exitPrice - entryPrice) * qty;
-          } else {
-            // Short: lucro quando preço desce
-            realizedPnl = (entryPrice - exitPrice) * qty;
-          }
-          
+
+          // Mesma convenção do demo: alavancagem define a margem, não o PnL.
+          realizedPnl = calculateTradePnl(
+            pos.side === 'Sell' ? 'Sell' : 'Buy', entryPrice, exitPrice, qty,
+          );
+
           closeReason = 'CALCULATED';
           console.log(`📐 PnL calculado para ${pos.symbol}: entry=${entryPrice}, exit=${exitPrice}, qty=${qty}, pnl=${realizedPnl.toFixed(4)}`);
         }
@@ -464,10 +591,12 @@ export const MultiAssetTrader = () => {
     } catch (error) {
       console.error('❌ Erro ao sincronizar PnL:', error);
     }
-  }, [recordTradeResult]);
+  }, [recordTradeResult, isDemoMode, isTestnet]);
 
   // Smart exits + sync de preços/PnL no banco
   const updateSmartExits = useCallback(async () => {
+    // Saídas demo são simuladas em useDemoTrading — nunca chamar place_order real.
+    if (isDemoMode) return;
     if (!smartExitEnabled && !trailingStopEnabled) return;
 
     try {
@@ -479,14 +608,14 @@ export const MultiAssetTrader = () => {
 
       // positions data is array directly
       const positionsList = Array.isArray(data.data) ? data.data : (data.data?.list || []);
-      const openPositionsData = positionsList.filter((p: any) => parseFloat(p.size) > 0);
-      const volatilityMap = (window as any).assetVolatility || new Map();
+      const openPositionsData = positionsList.filter((p: BybitPosition) => parseFloat(p.size) > 0);
+      const volatilityMap = (window as Window & { assetVolatility?: Map<string, number> }).assetVolatility || new Map<string, number>();
 
       // ✅ Atualizar current_price/unrealized_pnl no banco (para dashboard e IA)
       if (openPositionsData.length > 0) {
         const userId = await getUserId();
         const symbols: string[] = Array.from(
-          new Set<string>(openPositionsData.map((p: any) => String(p.symbol)))
+          new Set<string>(openPositionsData.map((p: BybitPosition) => String(p.symbol)))
         );
 
         const { data: dbRows, error: dbErr } = await supabase
@@ -512,7 +641,7 @@ export const MultiAssetTrader = () => {
           }
 
           await Promise.all(
-            openPositionsData.map(async (p: any) => {
+            openPositionsData.map(async (p: BybitPosition) => {
               const key = `${p.symbol}-${p.side}`;
               const id = latestIdByKey.get(key);
               if (!id) return;
@@ -534,7 +663,7 @@ export const MultiAssetTrader = () => {
 
         // ⏰ Passar openedAtMap para processOpenPositions (saída por tempo)
         if (smartExitEnabled) {
-          const positionsData = openPositionsData.map((p: any) => ({
+          const positionsData = openPositionsData.map((p: BybitPosition) => ({
             symbol: p.symbol,
             side: p.side,
             size: parseFloat(p.size),
@@ -551,7 +680,7 @@ export const MultiAssetTrader = () => {
       }
 
       // Detectar posições que fecharam e sincronizar PnL
-      const openSymbols = new Set(openPositionsData.map((p: any) => p.symbol));
+      const openSymbols = new Set(openPositionsData.map((p: BybitPosition) => p.symbol));
       const previousSymbols = Array.from(positionTracking.keys());
       const closedSymbols = previousSymbols.filter(s => !openSymbols.has(s));
 
@@ -579,7 +708,7 @@ export const MultiAssetTrader = () => {
     } catch (error) {
       console.error('Erro ao atualizar smart exits:', error);
     }
-  }, [smartExitEnabled, trailingStopEnabled, partialExitEnabled, isTestnet, mlConfig, processOpenPositions, positionTracking, syncClosedPositionsPnL, clearPositionState, refetch]);
+  }, [smartExitEnabled, trailingStopEnabled, partialExitEnabled, isTestnet, isDemoMode, mlConfig, processOpenPositions, positionTracking, syncClosedPositionsPnL, clearPositionState, refetch]);
 
   const analyzeAndTrade = async () => {
     // 🔒 Mutex: impedir execuções concorrentes
@@ -589,24 +718,128 @@ export const MultiAssetTrader = () => {
     }
     tradingLockRef.current = true;
     try {
-      // 🆕 No modo demo, usar saldo demo e pular sincronização Bybit
-      let balanceNow: number;
-      let topVolNow: string[];
-      
+      // 🧪 DEMO: ciclo determinístico e isolado. Não depende de IA paga,
+      // horário, filtros históricos nem de qualquer chamada autenticada.
       if (isDemoMode) {
-        balanceNow = demoBalance;
-        topVolNow = []; // Demo não precisa top volatile da Bybit
-        console.log(`💰 [DEMO] Saldo: $${demoBalance.toFixed(2)} | Posições: ${demoPositionsCount}`);
-      } else {
-        balanceNow = await syncBybitBalance();
-        await syncOpenPositions();
-        topVolNow = await fetchTop10VolatileAssets();
-        
-        // 🛡️ EARLY EXIT: Se saldo disponível < $3, não faz sentido continuar o ciclo
-        if (balanceNow < 3) {
-          console.log(`🛑 Saldo disponível muito baixo: $${balanceNow.toFixed(2)} - pulando ciclo (margem toda em uso)`);
+        const finishDemoCycle = (opened: number, analyzed: number) => {
+          setGateDiagnostics({
+            skipCounts: {},
+            totalAnalyzed: analyzed,
+            openedThisCycle: opened,
+            lastCycleAt: new Date(),
+          });
+          setCycleCount(prev => prev + 1);
+        };
+
+        let account = demoAccount;
+        if (!account) account = await loadDemoAccount();
+        if (!account) {
+          console.error('❌ [DEMO] Conta demo não carregada - ciclo abortado');
+          toast({ title: '⚠️ Demo não pronta', description: 'Aguarde o carregamento da conta demo e tente novamente.', variant: 'destructive' });
           return;
         }
+
+        const { data: tickersData, error: tickersError } = await supabase.functions.invoke('bybit-trading', {
+          body: { action: 'get_tickers', isTestnet: false, params: { category: 'linear' } }
+        });
+        const tickers = Array.isArray(tickersData?.data)
+          ? tickersData.data
+          : (tickersData?.data?.list || []);
+        if (tickersError || !tickersData?.success || tickers.length === 0) {
+          console.warn('⚠️ [DEMO] Ticker público indisponível; tentando preço de referência', tickersError);
+        }
+
+        const openSymbols = demoPositions.map(p => p.symbol);
+        const candidates = tickers
+          .map((t: BybitTicker) => ({
+            symbol: String(t.symbol || ''),
+            price: Number(t.lastPrice || 0),
+            changePct: Number(t.price24hPcnt || 0) * 100,
+            volume: Number(t.turnover24h || 0),
+          }))
+          .filter((t: { symbol: string; price: number }) =>
+            t.symbol.endsWith('USDT') && t.price > 0 && !openSymbols.includes(t.symbol))
+          .sort((a: { symbol: string; volume: number }, b: { symbol: string; volume: number }) => {
+            const rank = (s: string) => (s === 'BTCUSDT' || s === 'ETHUSDT' ? 0 : 1);
+            return rank(a.symbol) - rank(b.symbol) || b.volume - a.volume;
+          })
+          .slice(0, 10);
+
+        let chosen = candidates[0];
+        if (!chosen) {
+          const fallbackPrice = await fetchCurrentPrice('BTCUSDT');
+          if (fallbackPrice > 0 && !openSymbols.includes('BTCUSDT')) {
+            chosen = { symbol: 'BTCUSDT', price: fallbackPrice, changePct: 0, volume: 0 };
+          }
+        }
+
+        const plan = chosen
+          ? planDemoTrade({
+              symbol: chosen.symbol,
+              price: chosen.price,
+              changePct: chosen.changePct,
+              balance: demoBalance,
+              openSymbols,
+            })
+          : null;
+
+        if (!plan) {
+          console.warn('⚠️ [DEMO] Nenhum ativo disponível para o ciclo simulado');
+          toast({ title: '⚠️ Demo sem ativo', description: 'Não foi possível obter um preço público para simular a ordem.', variant: 'destructive' });
+          finishDemoCycle(0, candidates.length);
+          return;
+        }
+
+        console.log(`🧪 [DEMO] Sinal ${plan.side} ${plan.symbol} @ $${plan.price.toFixed(4)} | confiança ${plan.confidence}% | sem ordem real`);
+        const demoResult = await openDemoPosition({
+          symbol: plan.symbol,
+          side: plan.side,
+          quantity: plan.quantity,
+          leverage: plan.leverage,
+          stopLoss: plan.stopLoss,
+          takeProfit: plan.takeProfit,
+          confidence: plan.confidence,
+          price: plan.price,
+        });
+
+        if (!demoResult.success) {
+          console.error(`❌ [DEMO] Falha na ordem simulada: ${demoResult.error}`);
+          toast({ title: '❌ Demo não abriu posição', description: demoResult.error, variant: 'destructive' });
+          finishDemoCycle(0, 1);
+          return;
+        }
+
+        setActiveTrades(prev => [{
+          symbol: plan.symbol,
+          action: plan.side,
+          confidence: plan.confidence,
+          leverage: plan.leverage,
+          usdSize: plan.usdSize,
+          timestamp: new Date().toISOString(),
+        }, ...prev].slice(0, 50));
+        console.log(`✅ [DEMO] TRADE: ${JSON.stringify({
+          symbol: plan.symbol, side: plan.side, leverage: plan.leverage,
+          qty: plan.quantity, stopLoss: plan.stopLoss, takeProfit: plan.takeProfit,
+          mode: 'DEMO', orderId: demoResult.data?.orderId,
+        })}`);
+        toast({
+          title: '🧪 Demo: ordem simulada',
+          description: `${plan.side} ${plan.symbol} @ $${plan.price.toFixed(4)} · SL/TP simulados`,
+        });
+        finishDemoCycle(1, 1);
+        return;
+      }
+
+      // Modo real: sincronizar saldo/posições e filtros da exchange.
+      // O ramo demo já retornou acima, então não há leitura autenticada aqui.
+      let balanceNow = await syncBybitBalance();
+      await syncOpenPositions();
+      const topVolNow = await fetchTop10VolatileAssets();
+      
+      // 🛡️ EARLY EXIT: Se saldo disponível < $3, não faz sentido continuar o ciclo
+      if (balanceNow < 3) {
+        console.log(`🛑 Saldo disponível muito baixo: $${balanceNow.toFixed(2)} - pulando ciclo (margem toda em uso)`);
+        return;
       }
       
       // 🆕 Buscar tendência do BTC para correlação com alts
@@ -640,6 +873,12 @@ export const MultiAssetTrader = () => {
         return;
       }
 
+      // Horários bloqueados (UTC)
+      if (isBlockedHourUtc()) {
+        console.log(`⏸️ Hora ${new Date().getUTCHours()}h UTC bloqueada para entradas`);
+        return;
+      }
+
       // Filtro de horário
       if (timeFilterEnabled) {
         const currentHour = new Date().getUTCHours();
@@ -650,7 +889,7 @@ export const MultiAssetTrader = () => {
       }
 
       // Buscar instrumentos (com cache de 5min)
-      let tradableAssets: any[];
+      let tradableAssets: BybitInstrument[];
       const now = Date.now();
       if (instrumentsCache.current.data.length > 0 && now - instrumentsCache.current.timestamp < INSTRUMENTS_CACHE_TTL) {
         tradableAssets = instrumentsCache.current.data;
@@ -666,7 +905,7 @@ export const MultiAssetTrader = () => {
         }
 
         const instruments = Array.isArray(instrumentsData.data) ? instrumentsData.data : (instrumentsData.data?.list || []);
-        tradableAssets = instruments.filter((inst: any) => inst.status === 'Trading' && inst.quoteCoin === 'USDT');
+        tradableAssets = instruments.filter((inst: BybitInstrument) => inst.status === 'Trading' && inst.quoteCoin === 'USDT');
         instrumentsCache.current = { data: tradableAssets, timestamp: now };
         console.log(`📊 ${tradableAssets.length} ativos tradáveis (fresh)`);
       }
@@ -691,8 +930,8 @@ export const MultiAssetTrader = () => {
       }
       
       // === FILTRO AVANÇADO DE ATIVOS PARA SCALPING ===
-      const assetsWithVolatility = tradableAssets.map((instrument: any) => {
-        const ticker = tickers.find((t: any) => t.symbol === instrument.symbol);
+      const assetsWithVolatility = tradableAssets.map((instrument: BybitInstrument) => {
+        const ticker = tickers.find((t: BybitTicker) => t.symbol === instrument.symbol);
         if (!ticker) return null;
         
         const priceChange = parseFloat(ticker?.price24hPcnt || '0') * 100;
@@ -725,6 +964,8 @@ export const MultiAssetTrader = () => {
         const isInTop10 = topVolNow.includes(a.instrument.symbol);
         const symbol = a.instrument.symbol;
         
+        if (isRobotBlacklisted(symbol)) return false;
+
         // Em TESTNET liberamos a lista (para treinar) sem mexer no modo REAL
         if (!isTestnet) {
           // 🆕 PRIMEIRO: Verificar BLACKLIST GLOBAL (baseado em dados históricos reais)
@@ -736,16 +977,16 @@ export const MultiAssetTrader = () => {
         // === CRITÉRIOS PARA SCALPING LUCRATIVO (mais flexíveis em TESTNET) ===
         
         // 1. Spread máximo
-        const maxSpread = isTestnet ? 0.20 : 0.05;
+        const maxSpread = isTestnet || isDemoMode ? 0.20 : 0.05;
         if (a.spread > maxSpread) return false;
         
         // 2. Volume mínimo
-        const minVolume = isTestnet ? 100000 : (isInTop10 ? 500000 : 1000000);
+        const minVolume = isTestnet || isDemoMode ? 100000 : (isInTop10 ? 500000 : 1000000);
         if (a.volume24h < minVolume) return false;
         
         // 3. Faixa de volatilidade
-        const minVol = isTestnet ? 0.5 : (isInTop10 ? 1.5 : 2.0);
-        const maxVol = isTestnet ? 25 : 10;
+        const minVol = isTestnet || isDemoMode ? 0.5 : (isInTop10 ? 1.5 : 2.0);
+        const maxVol = isTestnet || isDemoMode ? 25 : 10;
         if (a.volatility < minVol || a.volatility > maxVol) return false;
         
         // 4. Preço mínimo para evitar dust trades
@@ -758,7 +999,7 @@ export const MultiAssetTrader = () => {
           'ADAUSDT', 'DOGEUSDT', 'AVAXUSDT', 'LINKUSDT', 'DOTUSDT',
           'SUIUSDT', 'APTUSDT', 'NEARUSDT', 'ARBUSDT', 'OPUSDT',
         ]);
-        if (!isTestnet && !ALLOWED_SYMBOLS.has(symbol)) return false;
+        if (!isTestnet && !isDemoMode && !ALLOWED_SYMBOLS.has(symbol)) return false;
         
         return true;
       });
@@ -808,7 +1049,7 @@ export const MultiAssetTrader = () => {
       console.log(`🔥 ${topVolatileAssets.length} ativos após filtro avançado | Top 5: ${topVolatileAssets.slice(0, 5).map(a => `${a.instrument.symbol}(${a.assetScore.toFixed(2)})${a.isWhitelisted ? '⭐' : ''}`).join(', ')}`);
 
       // 🎯 ORDENS ARMADAS (S/R): armar + disparar a cada ciclo com base nos tickers atuais
-      if (armedModeEnabled) {
+      if (armedModeEnabled && !isDemoMode) {
         try {
           // 1) Disparar ordens já armadas quando o preço encostar no nível
           await checkArmedOrdersForTrigger(tickersMap);
@@ -923,7 +1164,9 @@ export const MultiAssetTrader = () => {
             try {
               const ai = await fetchComprehensiveAI(s);
               if (ai) aiAnalysisCache.current.set(s, { data: ai, timestamp: Date.now() });
-            } catch {}
+            } catch {
+              // IA indisponível para este ativo: segue sem cache e usa os dados locais.
+            }
           })
         );
       }
@@ -970,7 +1213,7 @@ export const MultiAssetTrader = () => {
           const lowPrice = parseFloat(ticker.lowPrice24h);
           
           // v23: Use cached AI or skip if unavailable (prefetch happens before loop)
-          let comprehensiveAI = null;
+          let comprehensiveAI: ComprehensiveAIAnalysis | null = null;
           const cached = aiAnalysisCache.current.get(symbol);
           if (cached && Date.now() - cached.timestamp < 60000) {
             comprehensiveAI = cached.data;
@@ -1053,6 +1296,20 @@ export const MultiAssetTrader = () => {
           if (effectiveConf < minConf) {
             auditSkip(symbol, 'Confiança', `Confiança < ${minConf}% (atual ${effectiveConf.toFixed(0)}%)`, analysisResult.signalQuality);
             continue;
+          }
+
+          // Gateway de sinais como veto: bloqueio/divergência do consenso
+          // impedem a entrada. Indisponibilidade do gateway não bloqueia.
+          {
+            const gateway = await getGatewaySignal(symbol);
+            if (gateway?.gatePass === false && gateway.finalAction === 'WAIT') {
+              auditSkip(symbol, 'Gateway IA', `Bloqueado: ${(gateway.gateBlockedBy ?? []).join(', ') || 'sem consenso'}`, analysisResult.signalQuality);
+              continue;
+            }
+            if (gateway?.gatePass && gateway.finalAction !== analysisResult.action) {
+              auditSkip(symbol, 'Gateway IA', `Divergência: gateway ${gateway.finalAction} x analisador ${analysisResult.action}`, analysisResult.signalQuality);
+              continue;
+            }
           }
 
           // v28: M1/M5 — M5 sideways agora é PERMITIDO se M1 estiver alinhado com a ação (mercado em range tem oportunidades)
@@ -1148,7 +1405,7 @@ export const MultiAssetTrader = () => {
             leverageCap = Math.min(leverageCap, analysisResult.srEntry && analysisResult.pullbackCandle ? 5 : 4);
           }
 
-          const leverage = Math.max(2, Math.min(leverageCap, Math.floor(dynamicLeverage)));
+          const leverage = capLeverage(Math.max(ROBOT_RISK.minLeverage, Math.min(leverageCap, Math.floor(dynamicLeverage))));
 
           // 🚫 Verificar padrão perdedor ANTES de entrar
           const patternCheck = isPatternBlocked(symbol, analysisResult.action === 'BUY' ? 'Buy' : 'Sell', leverage);
@@ -1235,7 +1492,7 @@ export const MultiAssetTrader = () => {
           }
 
           // 🆕 Usar saldo atualizado (balanceNow é decrementado após cada trade)
-          const freshBalance = isDemoMode ? demoBalance : balanceNow;
+          const freshBalance = balanceNow; // demo: saldo local já decrementado a cada abertura
           const minBalance = isDemoMode ? 1 : 2; // Demo permite saldo menor
           
           if (freshBalance < minBalance) {
@@ -1245,7 +1502,7 @@ export const MultiAssetTrader = () => {
           }
           
           // 🆕 Verificar exposição máxima do portfolio
-          const exposureData = calculateExposure(openPositions, currentBalance);
+          const exposureData = calculateExposure(openPositions, balanceNow);
           if (exposureData.isOverExposed) {
             console.log(`⚠️ Exposição máxima atingida: ${exposureData.exposurePercent.toFixed(1)}% > 80%`);
             continue;
@@ -1279,11 +1536,12 @@ export const MultiAssetTrader = () => {
             analysisResult.signalQuality
           );
 
-          let usdSize = Math.min(
+          const usdSize = Math.min(
             sizing.usdSize,
             maxMarginPerTrade * leverage,
             freshBalance * (isPriorityMajor ? 0.45 : 0.30),
-            isPriorityMajor ? 40 : 20
+            isPriorityMajor ? 40 : 20,
+            maxNotionalForRisk(freshBalance)
           );
 
           // Calcular quantidade
@@ -1323,8 +1581,8 @@ export const MultiAssetTrader = () => {
             mlConfigForSLTP = {
               ...mlConfig,
               is_enabled: true,
-              recommended_stop_loss_pct: Math.max(0.8, Math.min(2.0, mlAutoConfig.stopLossPct || 1.2)),
-              recommended_take_profit_pct: Math.max(1.6, Math.min(4.0, (mlAutoConfig.stopLossPct || 1.2) * 2.0)),
+              recommended_stop_loss_pct: Math.min(ROBOT_RISK.maxStopPct, Math.max(0.25, mlAutoConfig.stopLossPct || 0.33)),
+              recommended_take_profit_pct: Math.max(0.5, Math.min(ROBOT_RISK.maxStopPct * 3, (mlAutoConfig.stopLossPct || 0.33) * 2.0)),
             };
           }
           
@@ -1332,8 +1590,12 @@ export const MultiAssetTrader = () => {
             currentPrice, analysisResult.action, atrPercent, isScalpAsset, mlConfigForSLTP,
             highPrice, lowPrice, symbolProfile, analysisResult.signalQuality, analysisResult.m5Support, analysisResult.m5Resistance
           );
-          let stopLoss = sltp.stopLoss;
-          let takeProfit = sltp.takeProfit;
+          // Parâmetros fixos: SL 0.33% / TP 0.60%
+          sltp.stopLossPct = ROBOT_RISK.stopLossPct / 100;
+          sltp.takeProfitPct = ROBOT_RISK.takeProfitPct / 100;
+          const isBuySide = analysisResult.action === 'BUY';
+          let stopLoss = (currentPrice * (isBuySide ? 1 - sltp.stopLossPct : 1 + sltp.stopLossPct)).toFixed(6);
+          let takeProfit = (currentPrice * (isBuySide ? 1 + sltp.takeProfitPct : 1 - sltp.takeProfitPct)).toFixed(6);
 
           // 🔒 VALIDAÇÃO: Garantir SL/TP no lado correto do preço
           const slNum = parseFloat(stopLoss);
@@ -1355,16 +1617,17 @@ export const MultiAssetTrader = () => {
             }
           }
 
-          // 🔒 v25: R:R mínimo 2.5:1 — rejeitar trades que não atendem
+          // 🔒 R:R mínimo centralizado — rejeitar trades que não atendem
           {
             const finalSL = parseFloat(stopLoss);
             const finalTP = parseFloat(takeProfit);
             const slDist = Math.abs(currentPrice - finalSL);
             const tpDist = Math.abs(finalTP - currentPrice);
             const actualRR = slDist > 0 ? tpDist / slDist : 0;
+            const minRR = ROBOT_RISK.minRiskReward;
             console.log(`✅ ${symbol}: R:R ${actualRR.toFixed(2)}:1 | SL: ${(sltp.stopLossPct * 100).toFixed(2)}% | TP: ${(sltp.takeProfitPct * 100).toFixed(2)}%`);
-            if (actualRR < 2.3) {
-              console.log(`⛔ ${symbol}: R:R ${actualRR.toFixed(2)} < 2.3 — trade rejeitado`);
+            if (actualRR < minRR) {
+              console.log(`⛔ ${symbol}: R:R ${actualRR.toFixed(2)} < ${minRR} — trade rejeitado`);
               continue;
             }
           }
@@ -1437,7 +1700,7 @@ export const MultiAssetTrader = () => {
           if (!leverageSuccess) continue;
 
           // Executar ordem - sempre Market
-          const orderType: 'Market' = 'Market';
+          const orderType = 'Market' as const;
           
           // 🆕 MODO DEMO: Simular trade localmente
           let orderSuccess = false;
@@ -1468,7 +1731,7 @@ export const MultiAssetTrader = () => {
             }
           } else {
             // Modo real - Bybit API
-            const orderParams: Record<string, any> = {
+            const orderParams: Record<string, string | number | boolean> = {
               category: 'linear', symbol,
               side: analysisResult.action === 'BUY' ? 'Buy' : 'Sell',
               orderType, qty: qtyStr,
@@ -1639,16 +1902,21 @@ export const MultiAssetTrader = () => {
     }
   };
 
+  // Ref de chamada: mantém o ciclo disponível aos timers sem reiniciá-los a
+  // cada render (o corpo da função depende de muito estado volátil do robô).
+  const analyzeAndTradeRef = useRef(analyzeAndTrade);
+  analyzeAndTradeRef.current = analyzeAndTrade;
+
   // Loop principal - otimizado com intervalos maiores
   useEffect(() => {
     if (!isRunning) return;
 
     // Executar imediatamente
-    analyzeAndTrade();
+    analyzeAndTradeRef.current();
 
     // v7: Intervalo principal: 60s (era 45s) — menos overtrading
     const interval = setInterval(() => {
-      if (isRunning) analyzeAndTrade();
+      if (isRunning) analyzeAndTradeRef.current();
     }, 60000);
 
     // Smart exits: 45s — balanced between responsiveness and API pressure
@@ -1673,7 +1941,9 @@ export const MultiAssetTrader = () => {
 
   // Pyramiding
   useEffect(() => {
-    if (!scaleInOutEnabled || !isRunning || !mlConfig?.optimal_patterns?.pyramiding) return;
+    if (isDemoMode) return; // Pyramiding usa place_order real: desligado no demo.
+    const pyramidingConfig = asMlOptimalPatterns(mlConfig?.optimal_patterns)?.pyramiding;
+    if (!scaleInOutEnabled || !isRunning || !pyramidingConfig) return;
     
     const monitorPyramiding = async () => {
       const { data: openPos } = await supabase
@@ -1686,8 +1956,8 @@ export const MultiAssetTrader = () => {
       
       for (const position of openPos) {
         const tracking = pyramidingTracking.get(position.symbol);
-        const maxLevels = mlConfig.optimal_patterns.pyramiding.maxLevels || 2;
-        const threshold = mlConfig.optimal_patterns.pyramiding.threshold || 1.5;
+        const maxLevels = pyramidingConfig.maxLevels || 2;
+        const threshold = pyramidingConfig.threshold || 1.5;
         
         if (tracking && tracking.timesAdded >= maxLevels) continue;
         
@@ -1757,9 +2027,10 @@ export const MultiAssetTrader = () => {
     // Pyramiding: 60s (era 30s)
     const interval = setInterval(monitorPyramiding, 60000);
     return () => clearInterval(interval);
-  }, [scaleInOutEnabled, isRunning, mlConfig, pyramidingTracking]);
+  }, [scaleInOutEnabled, isRunning, isDemoMode, isTestnet, toast, mlConfig, pyramidingTracking]);
 
   const cleanupOrphanPositions = useCallback(async () => {
+    if (isDemoMode) return;
     console.log('🧹 Sincronizando posições...');
     try {
       const userId = await getUserId();
@@ -1769,12 +2040,16 @@ export const MultiAssetTrader = () => {
         body: { action: 'get_positions', isTestnet, params: { category: 'linear', settleCoin: 'USDT' } }
       });
 
-      const positionsList = Array.isArray((bybitData as any)?.data)
-        ? (bybitData as any).data
-        : ((bybitData as any)?.data?.list || []);
+      const bybitPayload: unknown = bybitData;
+      const payloadData = isUnknownRecord(bybitPayload) ? bybitPayload.data : undefined;
+      const positionsList: BybitPosition[] = Array.isArray(payloadData)
+        ? payloadData as BybitPosition[]
+        : isUnknownRecord(payloadData) && Array.isArray(payloadData.list)
+          ? payloadData.list as BybitPosition[]
+          : [];
 
-      const realPositions = (positionsList || []).filter((p: any) => parseFloat(p.size || '0') > 0);
-      const realSymbols = new Set(realPositions.map((p: any) => `${p.symbol}-${p.side}`));
+      const realPositions = positionsList.filter((p: BybitPosition) => parseFloat(p.size || '0') > 0);
+      const realSymbols = new Set(realPositions.map((p: BybitPosition) => `${p.symbol}-${p.side}`));
       console.log(`📊 ${realPositions.length} posições reais no Bybit`);
 
       const idsToClose: string[] = [];
@@ -1836,7 +2111,7 @@ export const MultiAssetTrader = () => {
     } catch (err) {
       console.log('⚠️ Erro na sincronização:', err);
     }
-  }, [refetch, isTestnet]);
+  }, [refetch, isTestnet, isDemoMode]);
 
   // Se o trader foi restaurado automaticamente, rodar a limpeza 1x para evitar "limite atingido" falso
   useEffect(() => {
@@ -1860,36 +2135,43 @@ export const MultiAssetTrader = () => {
     setIsRunning(true);
     setConsecutiveLosses(0);
 
-    const userId = await getUserId();
+    const userId = await getUserIdOrNull();
 
-    // Check if config exists, then insert or update
-    const { data: existing } = await supabase.from('auto_trader_config')
-      .select('id').eq('user_id', userId).maybeSingle();
+    // Sem sessão autenticada o RLS bloqueia a escrita; o robô roda localmente.
+    if (userId) {
+      // Check if config exists, then insert or update
+      const { data: existing } = await supabase.from('auto_trader_config')
+        .select('id').eq('user_id', userId).maybeSingle();
 
-    if (existing) {
-      await supabase.from('auto_trader_config')
-        .update({ trader_is_running: true, is_active: true, last_activity_at: new Date().toISOString() })
-        .eq('user_id', userId);
-    } else {
-      await supabase.from('auto_trader_config')
-        .insert({ user_id: userId, trader_is_running: true, is_active: true, last_activity_at: new Date().toISOString() });
+      if (existing) {
+        await supabase.from('auto_trader_config')
+          .update({ trader_is_running: true, is_active: true, last_activity_at: new Date().toISOString() })
+          .eq('user_id', userId);
+      } else {
+        await supabase.from('auto_trader_config')
+          .insert({ user_id: userId, trader_is_running: true, is_active: true, last_activity_at: new Date().toISOString() });
+      }
     }
 
     toast({ title: "🚀 Trader iniciado", description: `${stats.blockedSymbols.length} símbolos bloqueados` });
   };
 
+  const persistTraderStopped = useCallback(async () => {
+    const userId = await getUserIdOrNull();
+    if (!userId) return;
+    await supabase.from('auto_trader_config').update({ trader_is_running: false }).eq('user_id', userId);
+  }, []);
+
   const stopTrading = async () => {
     setIsRunning(false);
     orphanCleanupDoneRef.current = false;
-    
-    const userId = await getUserId();
-    await supabase.from('auto_trader_config').update({ trader_is_running: false }).eq('user_id', userId);
+    await persistTraderStopped();
 
     toast({ title: "⏸️ Trader pausado", description: `P&L Total: $${totalPnL.toFixed(2)}` });
   };
 
   const resetBankroll = async () => {
-    await syncBybitBalance();
+    if (!isDemoMode) await syncBybitBalance();
     setTotalPnL(0);
     setDailyPnL(0);
     setActiveTrades([]);
@@ -1898,181 +2180,92 @@ export const MultiAssetTrader = () => {
     toast({ title: "🔄 Reset Completo" });
   };
 
+  const mlOptimalPatterns = asMlOptimalPatterns(mlConfig?.optimal_patterns);
+
+  const changeDemoMode = (checked: boolean) => {
+    writeDemoMode(checked);
+    setIsDemoMode(checked);
+    setIsTestnet(false);
+    setIsRunning(false);
+    orphanCleanupDoneRef.current = false;
+    if (checked) void loadDemoAccount();
+    else void persistTraderStopped();
+  };
+
   return (
     <div className="space-y-4">
-      <Card className="p-6 bg-gradient-to-br from-purple-500/10 to-blue-500/10 border-purple-500/20">
-        {/* Header com 24/7 Badge */}
-        <div className="flex items-center justify-between mb-6">
-          <div className="flex items-center gap-3">
-            <div className="relative">
-              <div className="p-3 rounded-xl bg-gradient-to-br from-yellow-500/20 to-orange-500/20 border border-yellow-500/30">
-                <Zap className="h-7 w-7 text-yellow-500" />
-              </div>
-              <div className="absolute -top-1 -right-1 flex items-center gap-0.5 bg-primary text-primary-foreground text-[9px] font-bold px-1.5 py-0.5 rounded-full animate-pulse">
-                <Clock className="h-2.5 w-2.5" />
-                24/7
-              </div>
-            </div>
-            <div>
-              <h3 className="text-2xl font-bold">Multi-Asset Trader</h3>
-              <p className="text-sm text-muted-foreground">Estratégia com IA e alavancagem dinâmica</p>
-            </div>
-          </div>
-          
+      <div className="robot-controls">
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+          <div><h2 className="text-xl font-semibold">Robô de trading</h2><p className="mt-1 text-sm text-muted-foreground">{isRunning ? 'Em operação' : 'Parado'} · {cycleCount} ciclos</p></div>
           <div className="flex items-center gap-2">
-            <Badge variant={isTestnet ? "outline" : "destructive"} className="text-sm px-3 py-1.5 animate-pulse">
-              {isTestnet ? '🧪 TESTNET' : '⚡ CONTA REAL'}
-            </Badge>
-            <Badge 
-              variant={getCorrelationRisk().level === 'low' ? 'default' : getCorrelationRisk().level === 'medium' ? 'secondary' : 'destructive'}
-              className="text-xs flex items-center gap-1"
+            <Badge variant={isDemoMode || isTestnet ? "outline" : "destructive"}>{isDemoMode ? 'Demo (paper)' : isTestnet ? 'Testnet' : 'Conta real'}</Badge>
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label={isDemoMode ? 'Mudar cripto para conta real' : 'Mudar cripto para conta demo'}
+              title={isRunning ? 'Pare o robô para trocar de conta' : isDemoMode ? 'Mudar para conta real' : 'Mudar para conta demo'}
+              disabled={isRunning}
+              onClick={() => changeDemoMode(!isDemoMode)}
             >
-              <Network className="h-3 w-3" />
-              {getCorrelationRisk().message}
-            </Badge>
+              {isDemoMode ? <FlaskConical className="h-4 w-4 text-primary" /> : <Wallet className="h-4 w-4 text-destructive" />}
+            </Button>
           </div>
         </div>
 
-        {/* Saldo Real em Destaque */}
-        <Card className="p-5 mb-6 bg-gradient-to-br from-green-500/15 to-emerald-500/10 border-green-500/30">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-4">
-              <div className="p-3 rounded-xl bg-green-500/20">
-                <Wallet className="h-8 w-8 text-green-400" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-sm text-muted-foreground font-medium">Saldo Total da Banca</span>
-                  <Badge className="bg-green-500/20 text-green-400 border-0 text-[10px]">
-                    AO VIVO
-                  </Badge>
-                </div>
-                <div className="text-4xl font-bold text-green-400 font-mono tracking-tight">
-                  ${currentBalance.toFixed(2)}
-                </div>
-                {lastSyncTime && (
-                  <div className="text-xs text-muted-foreground mt-1">
-                    Última atualização: {lastSyncTime.toLocaleTimeString()}
-                  </div>
-                )}
-              </div>
-            </div>
-            <div className="text-right">
-              <div className="text-xs text-muted-foreground mb-1">P&L Hoje</div>
-              <div className={`text-2xl font-bold font-mono ${dailyPnL >= 0 ? 'text-green-400' : 'text-red-400'}`}>
-                {dailyPnL >= 0 ? '+' : ''}{dailyPnL.toFixed(2)}
-              </div>
-            </div>
-          </div>
-        </Card>
-
         {/* Status Cards */}
-        <div className="grid grid-cols-3 gap-4 mb-6">
-          <Card className="p-4 bg-background/50">
+        <div className="grid grid-cols-3 gap-2 sm:gap-4 mb-6">
+          <div className="p-4 bg-background/50">
             <div className="flex items-center gap-2 mb-1">
-              <TrendingUp className="h-4 w-4 text-blue-500" />
+              <TrendingUp className="h-4 w-4 text-primary" />
               <span className="text-xs text-muted-foreground">Alavancagem</span>
             </div>
             <div className="text-xl font-bold">{getLeverageForBalance(currentBalance, historicalWinRate)}x</div>
             <div className="text-xs text-muted-foreground">Win: {historicalWinRate.toFixed(0)}%</div>
-          </Card>
+          </div>
 
-          <Card className="p-4 bg-background/50">
+          <div className="p-4 bg-background/50">
             <div className="flex items-center gap-2 mb-1">
-              <Zap className="h-4 w-4 text-yellow-500" />
+              <Zap className="h-4 w-4 text-warning" />
               <span className="text-xs text-muted-foreground">Posições</span>
             </div>
             <div className="text-xl font-bold">{openPositionsCount}/{maxOpenPositions}</div>
             <div className="text-xs text-muted-foreground">{activeTrades.length} total</div>
-          </Card>
+          </div>
 
-          <Card className="p-4 bg-background/50">
+          <div className="p-4 bg-background/50">
             <div className="flex items-center gap-2 mb-1">
-              <Target className="h-4 w-4 text-green-500" />
+              <Target className="h-4 w-4 text-success" />
               <span className="text-xs text-muted-foreground">Proteção</span>
             </div>
             <div className="text-xl font-bold">{consecutiveLosses}/{MAX_CONSECUTIVE_LOSSES}</div>
             <div className="text-xs text-muted-foreground">Perdas seguidas</div>
-          </Card>
-        </div>
-
-        {/* Proteções */}
-        <div className="grid grid-cols-1 gap-3 mb-4">
-          <div className="p-3 bg-blue-500/10 border border-blue-500/20 rounded-lg">
-            <div className="text-xs font-medium mb-1">📊 Posições Max</div>
-            <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" className="h-6 w-6 p-0" onClick={() => setMaxOpenPositions(Math.max(1, maxOpenPositions - 1))} disabled={isRunning}>-</Button>
-              <span className="text-sm font-bold">{maxOpenPositions}</span>
-              <Button variant="outline" size="sm" className="h-6 w-6 p-0" onClick={() => setMaxOpenPositions(Math.min(200, maxOpenPositions + 1))} disabled={isRunning}>+</Button>
-            </div>
           </div>
         </div>
-
-        {/* Margem */}
-        <Card className={`p-4 mb-4 ${isDemoMode ? 'bg-gradient-to-br from-blue-500/10 to-cyan-500/10 border-blue-500/20' : 'bg-gradient-to-br from-purple-500/10 to-pink-500/10 border-purple-500/20'}`}>
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2">
-              {isDemoMode ? <FlaskConical className="h-5 w-5 text-blue-400" /> : <DollarSign className="h-5 w-5 text-purple-400" />}
-              <span className="text-sm font-medium">{isDemoMode ? 'Conta Demo' : 'Gerenciamento de Margem'}</span>
-            </div>
-            <Badge variant="outline" className={isDemoMode ? "text-blue-400 border-blue-400" : "text-purple-400 border-purple-400"}>
-              {isDemoMode ? `${demoPositionsCount}/10` : `${openPositionsCount}/${maxOpenPositions}`}
-            </Badge>
-          </div>
-          
-          <div className="space-y-2 text-sm">
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">{isDemoMode ? 'Saldo Demo:' : 'Margem Total:'}</span>
-              <span className={`font-mono ${isDemoMode ? 'text-blue-400' : 'text-purple-400'}`}>
-                ${isDemoMode ? demoBalance.toFixed(2) : currentBalance.toFixed(2)}
-              </span>
-            </div>
-            {isDemoMode && (
-              <>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">PnL Não Realizado:</span>
-                  <span className={`font-mono ${demoUnrealizedPnL >= 0 ? 'text-green-400' : 'text-red-400'}`}>
-                    ${demoUnrealizedPnL.toFixed(2)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">PnL Total:</span>
-                  <span className={`font-mono ${demoPnL >= 0 ? 'text-green-400' : 'text-red-400'}`}>
-                    ${demoPnL.toFixed(2)}
-                  </span>
-                </div>
-              </>
-            )}
-            <Progress value={(isDemoMode ? demoPositionsCount / 10 : openPositionsCount / maxOpenPositions) * 100} className="h-2 mt-2" />
-          </div>
-        </Card>
 
         {/* Mode Toggle */}
         <div className="space-y-3 mb-4">
           {/* Demo Mode - NOVO */}
           <div className={`flex items-center justify-between p-4 rounded-lg border transition-all ${
             isDemoMode 
-              ? 'bg-gradient-to-r from-blue-500/20 to-cyan-500/20 border-blue-400 shadow-lg shadow-blue-500/20' 
-              : 'bg-blue-500/10 border-blue-500/20'
+              ? 'bg-secondary/40 border-primary shadow-lg shadow-primary/20' 
+              : 'bg-primary/10 border-primary/20'
           }`}>
             <div>
               <Label className="text-sm font-medium flex items-center gap-2">
-                <FlaskConical className={`h-4 w-4 ${isDemoMode ? 'text-blue-400 animate-pulse' : 'text-blue-400/60'}`} />
-                Modo Demo ($20)
+                <FlaskConical className={`h-4 w-4 ${isDemoMode ? 'text-primary' : 'text-primary/60'}`} />
+                Modo Demo (paper)
               </Label>
               <p className="text-xs text-muted-foreground">
-                {isDemoMode ? `Saldo: $${demoBalance.toFixed(2)} | PnL: $${demoPnL.toFixed(2)}` : 'Simular sem dinheiro real'}
+                {isDemoMode
+                  ? `Saldo virtual: $${demoBalance.toFixed(2)} | PnL: $${demoPnL.toFixed(2)} | Posições: ${demoPositionsCount}/10 · sem ordens reais`
+                  : 'Simular sem dinheiro real'}
               </p>
             </div>
             <div className="flex items-center gap-2">
               <Switch 
                 checked={isDemoMode} 
-                onCheckedChange={(checked) => { 
-                  setIsDemoMode(checked); 
-                  setIsTestnet(false);
-                  setIsRunning(false); 
-                  if (checked) loadDemoAccount();
-                }} 
+                title={isRunning ? 'Pare o robô para trocar de modo' : undefined}
+                onCheckedChange={changeDemoMode}
                 disabled={isRunning} 
               />
               {isDemoMode && (
@@ -2083,9 +2276,15 @@ export const MultiAssetTrader = () => {
             </div>
           </div>
 
+          {isRunning && (
+            <p className="text-xs text-muted-foreground px-1">
+              Pare o robô para trocar entre demo e conta real.
+            </p>
+          )}
+
           {/* Real/Testnet Toggle - desabilitado no modo demo */}
           {!isDemoMode && (
-            <div className="flex items-center justify-between p-4 bg-yellow-500/10 border border-yellow-500/20 rounded-lg">
+            <div className="flex flex-wrap gap-3 items-center justify-between p-4 bg-warning/10 border border-warning/20 rounded-lg">
               <div>
                 <Label className="text-sm font-medium">Modo de operação</Label>
                 <p className="text-xs text-muted-foreground">{isTestnet ? 'Testnet' : '⚠️ REAL'}</p>
@@ -2099,25 +2298,131 @@ export const MultiAssetTrader = () => {
           )}
         </div>
 
+        {/* Gráfico único com as operações abertas dos dois modos */}
+        <div className="mb-4">
+          <OpenPositionsChart
+            demoPositions={demoPositions.map(position => ({
+              symbol: position.symbol,
+              pnl: position.pnl,
+              side: position.side,
+              leverage: position.leverage,
+              entryPrice: position.entry_price,
+              currentPrice: position.current_price,
+            }))}
+            realPositions={openPositions.map(position => ({
+              symbol: position.symbol,
+              pnl: Number(position.unrealized_pnl) || 0,
+              side: position.side,
+              leverage: position.leverage,
+              entryPrice: position.entry_price,
+              currentPrice: position.current_price,
+            }))}
+          />
+        </div>
+
         {/* Controls */}
         <div className="flex gap-2 mb-4">
           {!isRunning ? (
             <>
-              <Button onClick={startTrading} className="flex-1 bg-gradient-to-r from-green-500 to-emerald-600" size="lg">
-                <Play className="h-5 w-5 mr-2" />Iniciar Trader 24/7
+              <Button onClick={startTrading} className="flex-1" size="lg">
+                <Play className="h-5 w-5 mr-2" />Iniciar robô
               </Button>
+              {isDemoMode && (
+                <Button onClick={() => void analyzeAndTrade()} variant="secondary" size="lg">
+                  <Zap className="h-5 w-5 mr-2" />Rodar 1 ciclo
+                </Button>
+              )}
               <Button onClick={resetBankroll} variant="outline" size="lg">Reset</Button>
             </>
           ) : (
             <Button onClick={stopTrading} variant="destructive" className="w-full" size="lg">
-              <Square className="h-5 w-5 mr-2" />Parar Trader
+              <Square className="h-5 w-5 mr-2" />Parar robô
             </Button>
           )}
         </div>
 
+        <details className="workspace-disclosure mb-4">
+          <summary>Limites e gestão de risco<span className="ml-auto text-muted-foreground">+</span></summary>
+          <div className="space-y-4 py-4">
+        {/* Proteções */}
+        <div className="grid grid-cols-1 gap-3 mb-4">
+          <div className="p-3 bg-primary/10 border border-primary/20 rounded-lg">
+            <div className="text-xs font-medium mb-1">📊 Posições Max</div>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="sm" className="h-6 w-6 p-0" onClick={() => setMaxOpenPositions(Math.max(1, maxOpenPositions - 1))} disabled={isRunning}>-</Button>
+              <span className="text-sm font-bold">{maxOpenPositions}</span>
+              <Button variant="outline" size="sm" className="h-6 w-6 p-0" onClick={() => setMaxOpenPositions(Math.min(200, maxOpenPositions + 1))} disabled={isRunning}>+</Button>
+            </div>
+          </div>
+        </div>
+
+        {/* Margem */}
+        <div className={`p-4 mb-4 ${isDemoMode ? 'bg-secondary/40 border-primary/20' : 'bg-secondary/40 border-accent/20'}`}>
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <div className="flex items-center gap-2">
+              {isDemoMode ? <FlaskConical className="h-5 w-5 text-primary" /> : <DollarSign className="h-5 w-5 text-accent" />}
+              <span className="text-sm font-medium">{isDemoMode ? 'Conta Demo' : 'Gerenciamento de Margem'}</span>
+            </div>
+            <Badge variant="outline" className={isDemoMode ? "text-primary border-primary" : "text-accent border-accent"}>
+              {isDemoMode ? `${demoPositionsCount}/10` : `${openPositionsCount}/${maxOpenPositions}`}
+            </Badge>
+          </div>
+          
+          <div className="space-y-2 text-sm">
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">{isDemoMode ? 'Saldo Demo:' : 'Margem Total:'}</span>
+              <span className={`font-mono ${isDemoMode ? 'text-primary' : 'text-accent'}`}>
+                ${isDemoMode ? demoBalance.toFixed(2) : currentBalance.toFixed(2)}
+              </span>
+            </div>
+            {isDemoMode && (
+              <>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">PnL Não Realizado:</span>
+                  <span className={`font-mono ${demoUnrealizedPnL >= 0 ? 'text-success' : 'text-destructive'}`}>
+                    ${demoUnrealizedPnL.toFixed(2)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">PnL Total:</span>
+                  <span className={`font-mono ${demoPnL >= 0 ? 'text-success' : 'text-destructive'}`}>
+                    ${demoPnL.toFixed(2)}
+                  </span>
+                </div>
+              </>
+            )}
+            <Progress value={(isDemoMode ? demoPositionsCount / 10 : openPositionsCount / maxOpenPositions) * 100} className="h-2 mt-2" />
+            {isDemoMode && demoPositions.length > 0 && (
+              <div className="space-y-1 pt-2">
+                {demoPositions.map(position => (
+                  <div key={position.id} className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-mono">
+                      {position.side} {position.symbol} · {position.leverage}x · ${position.pnl.toFixed(2)}
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-2 text-xs"
+                      onClick={() => void closeDemoPosition(position.id, 'manual')}
+                    >
+                      Fechar
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <RiskPresetSelector />
+          </div>
+        </details>
+        <details className="workspace-disclosure mb-4">
+          <summary>Aprendizado e estratégia<span className="ml-auto text-muted-foreground">+</span></summary>
+          <div className="space-y-4 py-4">
         {/* ML Card */}
-        <Card className="p-4 bg-gradient-to-br from-purple-500/10 to-pink-500/10 border-purple-500/20 mb-4">
-          <div className="flex items-center justify-between mb-3">
+        <div className="p-4 bg-secondary/40 border-accent/20 mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
             <div>
               <h4 className="text-sm font-semibold flex items-center gap-2">
                 🧠 ML Adaptativo
@@ -2166,62 +2471,41 @@ export const MultiAssetTrader = () => {
           {mlConfig?.is_enabled && (
             <>
               <div className="grid grid-cols-4 gap-2 text-xs mb-3">
-                <div className="p-2 bg-background/50 rounded border"><div className="text-muted-foreground">Lev</div><div className="font-bold text-purple-400">{mlConfig.recommended_leverage}x</div></div>
-                <div className="p-2 bg-background/50 rounded border"><div className="text-muted-foreground">SL</div><div className="font-bold text-red-400">{mlConfig.recommended_stop_loss_pct?.toFixed(2)}%</div></div>
-                <div className="p-2 bg-background/50 rounded border"><div className="text-muted-foreground">TP</div><div className="font-bold text-green-400">{mlConfig.recommended_take_profit_pct?.toFixed(2)}%</div></div>
-                <div className="p-2 bg-background/50 rounded border"><div className="text-muted-foreground">Conf</div><div className="font-bold text-yellow-400">{mlConfig.confidence_score?.toFixed(0)}%</div></div>
+                <div className="p-2 bg-background/50 rounded border"><div className="text-muted-foreground">Lev</div><div className="font-bold text-accent">{mlConfig.recommended_leverage}x</div></div>
+                <div className="p-2 bg-background/50 rounded border"><div className="text-muted-foreground">SL</div><div className="font-bold text-destructive">{mlConfig.recommended_stop_loss_pct?.toFixed(2)}%</div></div>
+                <div className="p-2 bg-background/50 rounded border"><div className="text-muted-foreground">TP</div><div className="font-bold text-success">{mlConfig.recommended_take_profit_pct?.toFixed(2)}%</div></div>
+                <div className="p-2 bg-background/50 rounded border"><div className="text-muted-foreground">Conf</div><div className="font-bold text-warning">{mlConfig.confidence_score?.toFixed(0)}%</div></div>
               </div>
               
               {/* Alertas críticos do ML */}
-              {mlConfig?.optimal_patterns?.criticalWarnings?.length > 0 && (
-                <div className="p-2 bg-red-500/10 border border-red-500/30 rounded-lg mb-2">
-                  <div className="text-xs font-medium text-red-400 mb-1">⚠️ Alertas Críticos</div>
-                  {mlConfig.optimal_patterns.criticalWarnings.slice(0, 2).map((warning: string, i: number) => (
-                    <div key={i} className="text-xs text-red-300/80 line-clamp-2">{warning}</div>
+              {(mlOptimalPatterns?.criticalWarnings?.length ?? 0) > 0 && (
+                <div className="p-2 bg-destructive/10 border border-destructive/30 rounded-lg mb-2">
+                  <div className="text-xs font-medium text-destructive mb-1">⚠️ Alertas Críticos</div>
+                  {mlOptimalPatterns?.criticalWarnings?.slice(0, 2).map((warning: string, i: number) => (
+                    <div key={i} className="text-xs text-destructive/80 line-clamp-2">{warning}</div>
                   ))}
                 </div>
               )}
               
               {/* Símbolos a evitar */}
-              {mlConfig?.optimal_patterns?.symbolsToAvoid?.length > 0 && (
-                <div className="p-2 bg-orange-500/10 border border-orange-500/30 rounded-lg">
-                  <div className="text-xs font-medium text-orange-400 mb-1">🚫 Símbolos Bloqueados</div>
-                  <div className="text-xs text-orange-300/80">{mlConfig.optimal_patterns.symbolsToAvoid.join(', ')}</div>
+              {(mlOptimalPatterns?.symbolsToAvoid?.length ?? 0) > 0 && (
+                <div className="p-2 bg-warning/10 border border-warning/30 rounded-lg">
+                  <div className="text-xs font-medium text-warning mb-1">🚫 Símbolos Bloqueados</div>
+                  <div className="text-xs text-warning/80">{mlOptimalPatterns?.symbolsToAvoid?.join(', ')}</div>
                 </div>
               )}
             </>
           )}
-        </Card>
-
-        {/* 🎚️ Preset de Gestão de Risco */}
-        <RiskPresetSelector />
-
-        {/* 🔍 Diagnóstico de Gates Bloqueados */}
-        <GateDiagnosticsPanel
-          skipCounts={gateDiagnostics.skipCounts}
-          totalAnalyzed={gateDiagnostics.totalAnalyzed}
-          openedThisCycle={gateDiagnostics.openedThisCycle}
-          lastCycleAt={gateDiagnostics.lastCycleAt}
-        />
-
-        {/* 📋 Auditoria por trade — gates aplicados */}
-        <GateAuditTable />
-
-        {/* 🚫 Monitor Anti-Perdas */}
-        <AntiLossMonitor 
-          getBlockedStats={getBlockedStats} 
-          blockedCount={blockedCount}
-          forceUnblock={forceUnblock}
-        />
+        </div>
 
         {/* Gestão de Saídas */}
-        <Card className="p-4 bg-gradient-to-br from-blue-500/10 to-cyan-500/10 border-blue-500/20 mb-4">
+        <div className="p-4 bg-secondary/40 border-primary/20 mb-4">
           <div className="flex items-center gap-2 mb-3">
-            <Brain className="h-5 w-5 text-blue-400" />
+            <Brain className="h-5 w-5 text-primary" />
             <span className="text-sm font-medium">Gestão de Saídas</span>
           </div>
           
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="flex items-center justify-between p-2 bg-background/50 rounded-lg">
               <div><Label className="text-xs font-medium">Smart Exit (ML)</Label></div>
               <Switch checked={smartExitEnabled} onCheckedChange={setSmartExitEnabled} disabled={isRunning} />
@@ -2242,27 +2526,27 @@ export const MultiAssetTrader = () => {
               <Switch checked={trailingStopEnabled} onCheckedChange={setTrailingStopEnabled} disabled={isRunning} />
             </div>
           </div>
-        </Card>
+        </div>
 
         {/* 🎯 Sistema de Ordens Armadas S/R */}
-        <Card className={`p-4 mb-4 transition-all duration-300 ${
+        <div className={`p-4 mb-4 transition-all duration-300 ${
           armedOrders.filter(o => o.status === 'armed').length > 0 
-            ? 'bg-gradient-to-br from-amber-500/20 to-orange-500/20 border-amber-400 shadow-lg shadow-amber-500/20 animate-pulse' 
-            : 'bg-gradient-to-br from-amber-500/10 to-orange-500/10 border-amber-500/20'
+            ? 'bg-secondary/40 border-warning shadow-lg shadow-warning/20' 
+            : 'bg-secondary/40 border-warning/20'
         }`}>
-          <div className="flex items-center justify-between mb-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
             <div className="flex items-center gap-2">
-              <Crosshair className={`h-5 w-5 ${armedOrders.filter(o => o.status === 'armed').length > 0 ? 'text-amber-300 animate-spin' : 'text-amber-400'}`} style={{ animationDuration: '3s' }} />
+              <Crosshair className={`h-5 w-5 ${armedOrders.filter(o => o.status === 'armed').length > 0 ? 'text-warning animate-spin' : 'text-warning'}`} style={{ animationDuration: '3s' }} />
               <span className="text-sm font-medium">Ordens Armadas S/R</span>
               {armedOrders.filter(o => o.status === 'armed').length > 0 ? (
-                <Badge className="bg-amber-500 text-black font-bold text-xs px-2 py-1 animate-bounce">
+                <Badge className="bg-warning text-primary-foreground font-bold text-xs px-2 py-1">
                   🎯 {armedOrders.filter(o => o.status === 'armed').length} ARMADA{armedOrders.filter(o => o.status === 'armed').length > 1 ? 'S' : ''}
                 </Badge>
               ) : (
-                <Badge variant="outline" className="text-[10px] text-amber-400">$0.20+ min</Badge>
+                <Badge variant="outline" className="text-[10px] text-warning">$0.20+ min</Badge>
               )}
             </div>
-            <Switch checked={armedModeEnabled} onCheckedChange={setArmedModeEnabled} disabled={isRunning} />
+            <Switch checked={armedModeEnabled} onCheckedChange={setArmedModeEnabled} disabled={isRunning || isDemoMode} />
           </div>
           
           {armedModeEnabled && (
@@ -2273,28 +2557,28 @@ export const MultiAssetTrader = () => {
               
               {/* Ordens armadas ativas - DESTAQUE VISUAL */}
               {armedOrders.filter(o => o.status === 'armed').length > 0 ? (
-                <div className="space-y-2 max-h-32 overflow-y-auto mb-3 p-2 bg-amber-500/10 rounded-lg border-2 border-amber-400/50">
-                  <div className="text-xs text-amber-300 font-semibold mb-1">⚡ ORDENS PRONTAS PARA EXECUTAR:</div>
+                <div className="space-y-2 max-h-32 overflow-y-auto mb-3 p-2 bg-warning/10 rounded-lg border-2 border-warning/50">
+                  <div className="text-xs text-warning font-semibold mb-1">⚡ ORDENS PRONTAS PARA EXECUTAR:</div>
                   {armedOrders.filter(o => o.status === 'armed').slice(0, 5).map((order) => (
-                    <div key={order.id} className="flex justify-between items-center text-xs p-2 bg-background/70 rounded border border-amber-400/40 hover:bg-amber-500/20 transition-colors">
-                      <span className="font-bold text-amber-200">{order.symbol.replace('USDT', '')}</span>
+                    <div key={order.id} className="flex justify-between items-center text-xs p-2 bg-background/70 rounded border border-warning/40 hover:bg-warning/20 transition-colors">
+                      <span className="font-bold text-warning">{order.symbol.replace('USDT', '')}</span>
                       <Badge variant={order.side === 'Buy' ? 'default' : 'destructive'} className="text-[10px] font-semibold">
                         {order.srType === 'support' ? '🟢 SUP' : '🔴 RES'} {order.side}
                       </Badge>
-                      <span className="text-amber-300 font-mono">@{order.entryPrice.toFixed(4)}</span>
+                      <span className="text-warning font-mono">@{order.entryPrice.toFixed(4)}</span>
                       <div className="flex flex-col items-end">
-                        <span className="text-red-400 text-[9px]">SL: {order.stopLoss.toFixed(4)}</span>
-                        <span className="text-green-400 text-[9px]">TP: {order.takeProfit.toFixed(4)}</span>
+                        <span className="text-destructive text-[9px]">SL: {order.stopLoss.toFixed(4)}</span>
+                        <span className="text-success text-[9px]">TP: {order.takeProfit.toFixed(4)}</span>
                       </div>
-                      <span className="text-green-400 font-bold">+${order.expectedProfit.toFixed(2)}</span>
+                      <span className="text-success font-bold">+${order.expectedProfit.toFixed(2)}</span>
                     </div>
                   ))}
-                  <div className="text-[10px] text-amber-400/80 text-center mt-1">
+                  <div className="text-[10px] text-warning/80 text-center mt-1">
                     💡 Ordens executam automaticamente quando preço atingir nível S/R
                   </div>
                 </div>
               ) : (
-                <div className="text-xs text-muted-foreground text-center py-3 mb-3 border border-dashed border-amber-500/30 rounded">
+                <div className="text-xs text-muted-foreground text-center py-3 mb-3 border border-dashed border-warning/30 rounded">
                   {isRunning ? (
                     <div className="flex flex-col items-center gap-1">
                       <span className="animate-pulse">🔍 Analisando níveis S/R...</span>
@@ -2324,16 +2608,16 @@ export const MultiAssetTrader = () => {
               )}
             </>
           )}
-        </Card>
+        </div>
 
         {/* 🤖 AI Trading Intelligence */}
-        <Card className="p-4 bg-gradient-to-br from-purple-500/10 to-pink-500/10 border-purple-500/20 mb-4">
-          <div className="flex items-center justify-between mb-3">
+        <div className="p-4 bg-secondary/40 border-accent/20 mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
             <div className="flex items-center gap-2">
-              <Sparkles className="h-5 w-5 text-purple-400" />
+              <Sparkles className="h-5 w-5 text-accent" />
               <span className="text-sm font-medium">AI Trading Intelligence</span>
               {lastTrainingTime && (
-                <Badge variant="outline" className="text-[10px] text-purple-400">
+                <Badge variant="outline" className="text-[10px] text-accent">
                   Treinado {new Date(lastTrainingTime).toLocaleTimeString()}
                 </Badge>
               )}
@@ -2347,13 +2631,13 @@ export const MultiAssetTrader = () => {
                 {/* Padrões */}
                 <div className="p-2 bg-background/50 rounded border text-center">
                   <div className="text-[10px] text-muted-foreground">Win Rate</div>
-                  <div className="font-bold text-green-400">{aiPatterns?.winRate?.toFixed(1) || '--'}%</div>
+                  <div className="font-bold text-success">{aiPatterns?.winRate?.toFixed(1) || '--'}%</div>
                 </div>
                 
                 {/* Baleias */}
                 <div className="p-2 bg-background/50 rounded border text-center">
                   <div className="text-[10px] text-muted-foreground">Baleias</div>
-                  <div className={`font-bold ${whaleAnalysis?.whaleDirection === 'BULLISH' ? 'text-green-400' : whaleAnalysis?.whaleDirection === 'BEARISH' ? 'text-red-400' : 'text-yellow-400'}`}>
+                  <div className={`font-bold ${whaleAnalysis?.whaleDirection === 'BULLISH' ? 'text-success' : whaleAnalysis?.whaleDirection === 'BEARISH' ? 'text-destructive' : 'text-warning'}`}>
                     {whaleAnalysis?.whaleDirection || '--'}
                   </div>
                 </div>
@@ -2361,7 +2645,7 @@ export const MultiAssetTrader = () => {
                 {/* Sentimento */}
                 <div className="p-2 bg-background/50 rounded border text-center">
                   <div className="text-[10px] text-muted-foreground">Sentimento</div>
-                  <div className={`font-bold ${sentimentAnalysis?.sentiment === 'BULLISH' ? 'text-green-400' : sentimentAnalysis?.sentiment === 'BEARISH' ? 'text-red-400' : 'text-yellow-400'}`}>
+                  <div className={`font-bold ${sentimentAnalysis?.sentiment === 'BULLISH' ? 'text-success' : sentimentAnalysis?.sentiment === 'BEARISH' ? 'text-destructive' : 'text-warning'}`}>
                     {sentimentAnalysis?.sentiment || '--'}
                   </div>
                 </div>
@@ -2371,9 +2655,9 @@ export const MultiAssetTrader = () => {
               {aiRecommendations && (
                 <div className="text-xs text-muted-foreground mb-2 p-2 bg-background/30 rounded">
                   <div className="flex flex-wrap gap-2">
-                    <span>Lev: <span className="text-purple-400 font-medium">{aiRecommendations.optimalLeverage}x</span></span>
-                    <span>SL: <span className="text-red-400 font-medium">{(aiRecommendations.optimalStopLoss * 100).toFixed(2)}%</span></span>
-                    <span>TP: <span className="text-green-400 font-medium">{(aiRecommendations.optimalTakeProfit * 100).toFixed(2)}%</span></span>
+                    <span>Lev: <span className="text-accent font-medium">{aiRecommendations.optimalLeverage}x</span></span>
+                    <span>SL: <span className="text-destructive font-medium">{(aiRecommendations.optimalStopLoss * 100).toFixed(2)}%</span></span>
+                    <span>TP: <span className="text-success font-medium">{(aiRecommendations.optimalTakeProfit * 100).toFixed(2)}%</span></span>
                   </div>
                   {aiRecommendations.insights && (
                     <div className="mt-1 text-[10px] opacity-75">{aiRecommendations.insights}</div>
@@ -2398,37 +2682,37 @@ export const MultiAssetTrader = () => {
               </Button>
             </>
           )}
-        </Card>
+        </div>
 
         {/* 😱 Market Intelligence (Fear & Greed, Events, Whales) */}
         {aiIntelligenceEnabled && (
-          <Card className="p-4 bg-gradient-to-br from-amber-500/10 to-orange-500/10 border-amber-500/20 mb-4">
-            <div className="flex items-center justify-between mb-3">
+          <div className="p-4 bg-secondary/40 border-warning/20 mb-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
               <div className="flex items-center gap-2">
                 <span className="text-lg">😱</span>
                 <span className="text-sm font-medium">Market Intelligence</span>
                 {intelLastUpdate && (
-                  <Badge variant="outline" className="text-[10px] text-amber-400">
+                  <Badge variant="outline" className="text-[10px] text-warning">
                     {new Date(intelLastUpdate).toLocaleTimeString()}
                   </Badge>
                 )}
               </div>
-              {isIntelLoading && <span className="text-xs text-muted-foreground animate-pulse">Atualizando...</span>}
+              {isIntelLoading && <span className="text-xs text-muted-foreground">Atualizando...</span>}
             </div>
             
             <div className="grid grid-cols-3 gap-2 mb-3">
               {/* Fear & Greed */}
               <div className={`p-2 rounded border text-center ${
                 fearGreed?.sentiment === 'EXTREME_FEAR' || fearGreed?.sentiment === 'FEAR' 
-                  ? 'bg-red-500/10 border-red-500/30' 
+                  ? 'bg-destructive/10 border-destructive/30' 
                   : fearGreed?.sentiment === 'EXTREME_GREED' || fearGreed?.sentiment === 'GREED'
-                    ? 'bg-green-500/10 border-green-500/30'
+                    ? 'bg-success/10 border-success/30'
                     : 'bg-background/50'
               }`}>
                 <div className="text-[10px] text-muted-foreground">Fear & Greed</div>
                 <div className={`font-bold text-lg ${
-                  (fearGreed?.value || 50) <= 30 ? 'text-red-400' : 
-                  (fearGreed?.value || 50) >= 70 ? 'text-green-400' : 'text-yellow-400'
+                  (fearGreed?.value || 50) <= 30 ? 'text-destructive' : 
+                  (fearGreed?.value || 50) >= 70 ? 'text-success' : 'text-warning'
                 }`}>
                   {fearGreed?.value || '--'}
                 </div>
@@ -2454,28 +2738,28 @@ export const MultiAssetTrader = () => {
             
             {/* Trading Advice */}
             {fearGreed && (
-              <div className="text-xs p-2 bg-background/30 rounded border-l-2 border-amber-500/50">
-                <span className="text-amber-400 font-medium">💡 Conselho: </span>
+              <div className="text-xs p-2 bg-background/30 rounded border-l-2 border-warning/50">
+                <span className="text-warning font-medium">💡 Conselho: </span>
                 {fearGreed.tradingAdvice}
               </div>
             )}
             
             {/* High Impact Events Warning */}
             {marketEvents.filter(e => e.impact === 'HIGH').length > 0 && (
-              <div className="mt-2 text-xs p-2 bg-red-500/10 rounded border border-red-500/20">
-                <div className="text-red-400 font-medium mb-1">⚠️ Eventos de Alto Impacto:</div>
+              <div className="mt-2 text-xs p-2 bg-destructive/10 rounded border border-destructive/20">
+                <div className="text-destructive font-medium mb-1">⚠️ Eventos de Alto Impacto:</div>
                 {marketEvents.filter(e => e.impact === 'HIGH').slice(0, 2).map((e, i) => (
                   <div key={i} className="text-[10px] text-muted-foreground">• {e.title}</div>
                 ))}
               </div>
             )}
-          </Card>
+          </div>
         )}
 
         {/* Opções Avançadas */}
-        <Card className="p-4 bg-background/50 mb-4">
+        <div className="p-4 bg-background/50 mb-4">
           <div className="text-sm font-medium mb-3">⚙️ Opções Avançadas</div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
             <div className="flex items-center justify-between p-2 bg-background/50 rounded-lg">
               <Label className="text-xs">Pyramiding</Label>
               <Switch checked={scaleInOutEnabled} onCheckedChange={setScaleInOutEnabled} disabled={isRunning} />
@@ -2493,11 +2777,36 @@ export const MultiAssetTrader = () => {
               <Switch checked={dynamicLeverageEnabled} onCheckedChange={setDynamicLeverageEnabled} disabled={isRunning} />
             </div>
           </div>
-        </Card>
+        </div>
 
+          </div>
+        </details>
+        <details className="workspace-disclosure mb-4">
+          <summary>Diagnóstico e auditoria<span className="ml-auto text-muted-foreground">+</span></summary>
+          <div className="space-y-4 py-4">
+        {/* 🔍 Diagnóstico de Gates Bloqueados */}
+        <GateDiagnosticsPanel
+          skipCounts={gateDiagnostics.skipCounts}
+          totalAnalyzed={gateDiagnostics.totalAnalyzed}
+          openedThisCycle={gateDiagnostics.openedThisCycle}
+          lastCycleAt={gateDiagnostics.lastCycleAt}
+        />
+
+        {/* 📋 Auditoria por trade — gates aplicados */}
+        <GateAuditTable />
+
+        {/* 🚫 Monitor Anti-Perdas */}
+        <AntiLossMonitor 
+          getBlockedStats={getBlockedStats} 
+          blockedCount={blockedCount}
+          forceUnblock={forceUnblock}
+        />
+
+          </div>
+        </details>
         {/* Recent Trades */}
         {activeTrades.length > 0 && (
-          <Card className="p-4 bg-background/50">
+          <div className="p-4 bg-background/50">
             <div className="text-sm font-medium mb-2">📊 Trades Recentes</div>
             <div className="space-y-1 max-h-32 overflow-y-auto">
               {activeTrades.slice(-5).reverse().map((trade, i) => (
@@ -2509,9 +2818,9 @@ export const MultiAssetTrader = () => {
                 </div>
               ))}
             </div>
-          </Card>
+          </div>
         )}
-      </Card>
+      </div>
     </div>
   );
 };

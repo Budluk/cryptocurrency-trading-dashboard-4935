@@ -20,7 +20,7 @@ interface Position {
 export const TrailingStopVisual = () => {
   const { openPositions: positions } = usePositions();
 
-  const calculateTrailingStop = (pos: any) => {
+  const calculateTrailingStop = (pos: Position) => {
     if (!pos.trailing_stop_percentage) return null;
     
     const highestPrice = pos.highest_price || pos.current_price;
@@ -32,7 +32,7 @@ export const TrailingStopVisual = () => {
     }
   };
 
-  const calculateProgress = (pos: any) => {
+  const calculateProgress = (pos: Position) => {
     const trailingStop = calculateTrailingStop(pos);
     if (!trailingStop) return 0;
 

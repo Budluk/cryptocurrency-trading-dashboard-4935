@@ -52,6 +52,15 @@ interface TradeValidation {
   recommendation: 'PROCEED' | 'CAUTION' | 'AVOID';
 }
 
+const CACHE_TTL = 5 * 60 * 1000; // 5 minutos
+
+type CachedIntelligence = NewsSentiment | MarketEvent[] | WhaleAlert[] | FearGreedData;
+
+interface IntelligenceCacheEntry {
+  data: CachedIntelligence;
+  timestamp: number;
+}
+
 export const useMarketIntelligence = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [newsSentiment, setNewsSentiment] = useState<Map<string, NewsSentiment>>(new Map());
@@ -61,8 +70,7 @@ export const useMarketIntelligence = () => {
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
 
   // Cache para evitar chamadas excessivas
-  const cacheRef = useRef<Map<string, { data: any; timestamp: number }>>(new Map());
-  const CACHE_TTL = 5 * 60 * 1000; // 5 minutos
+  const cacheRef = useRef<Map<string, IntelligenceCacheEntry>>(new Map());
 
   // 📰 Buscar sentimento de notícias para um símbolo
   const fetchNewsSentiment = useCallback(async (symbol: string): Promise<NewsSentiment | null> => {
@@ -70,7 +78,7 @@ export const useMarketIntelligence = () => {
     const cached = cacheRef.current.get(cacheKey);
     
     if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
-      return cached.data;
+      return cached.data as NewsSentiment;
     }
 
     try {
@@ -104,7 +112,7 @@ export const useMarketIntelligence = () => {
     const cached = cacheRef.current.get(cacheKey);
     
     if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
-      return cached.data;
+      return cached.data as MarketEvent[];
     }
 
     try {
@@ -137,7 +145,7 @@ export const useMarketIntelligence = () => {
     const cached = cacheRef.current.get(cacheKey);
     
     if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
-      return cached.data;
+      return cached.data as WhaleAlert[];
     }
 
     try {
@@ -170,7 +178,7 @@ export const useMarketIntelligence = () => {
     const cached = cacheRef.current.get(cacheKey);
     
     if (cached && Date.now() - cached.timestamp < CACHE_TTL * 2) { // Cache mais longo para F&G
-      return cached.data;
+      return cached.data as FearGreedData;
     }
 
     try {

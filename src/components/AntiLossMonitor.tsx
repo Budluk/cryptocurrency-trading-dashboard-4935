@@ -1,10 +1,21 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Shield, ShieldAlert, ShieldCheck, TrendingDown, Clock, Activity, RefreshCw, Zap } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
+
+interface BybitClosedPnl {
+  symbol: string;
+  closedPnl: string;
+  updatedTime: string;
+  side: string;
+  avgEntryPrice: string;
+  avgExitPrice: string;
+  qty: string;
+  leverage: string;
+}
 
 interface AntiLossStats {
   blockedPatterns: Array<{
@@ -41,9 +52,14 @@ export const AntiLossMonitor = ({ getBlockedStats, blockedCount, forceUnblock }:
   const [isLoading, setIsLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const { toast } = useToast();
+  const getBlockedStatsRef = useRef(getBlockedStats);
+
+  useEffect(() => {
+    getBlockedStatsRef.current = getBlockedStats;
+  }, [getBlockedStats]);
 
   // Sincronizar PnL diretamente do Bybit - busca histórico completo
-  const syncPnLFromBybit = async (): Promise<number> => {
+  const syncPnLFromBybit = useCallback(async (): Promise<number> => {
     try {
       console.log('🔄 Iniciando sync do histórico Bybit...');
       
@@ -89,7 +105,7 @@ export const AntiLossMonitor = ({ getBlockedStats, blockedCount, forceUnblock }:
         return 0;
       }
 
-      const pnlList = bybitData.data?.list || [];
+      const pnlList: BybitClosedPnl[] = bybitData.data?.list || [];
       console.log(`📊 Bybit retornou ${pnlList.length} registros de PnL`);
       
       if (pnlList.length === 0) {
@@ -98,18 +114,18 @@ export const AntiLossMonitor = ({ getBlockedStats, blockedCount, forceUnblock }:
       }
 
       // Log dos primeiros registros para debug
-      console.log('📋 Primeiros 3 PnLs do Bybit:', pnlList.slice(0, 3).map((p: any) => ({
+      console.log('📋 Primeiros 3 PnLs do Bybit:', pnlList.slice(0, 3).map((p: BybitClosedPnl) => ({
         symbol: p.symbol,
         pnl: p.closedPnl,
         time: new Date(parseInt(p.updatedTime)).toISOString()
       })));
 
       let syncedCount = 0;
-      const updatePromises: Promise<any>[] = [];
+      const updatePromises: Promise<void>[] = [];
 
       for (const pos of pendingPositions) {
         // Encontrar PnL correspondente - primeiro por símbolo
-        const symbolMatches = pnlList.filter((p: any) => p.symbol === pos.symbol);
+        const symbolMatches = pnlList.filter((p: BybitClosedPnl) => p.symbol === pos.symbol);
         
         if (symbolMatches.length === 0) {
           console.log(`⚠️ ${pos.symbol}: Nenhum match no Bybit`);
@@ -150,12 +166,12 @@ export const AntiLossMonitor = ({ getBlockedStats, blockedCount, forceUnblock }:
       console.error('❌ Erro sync:', e);
       return 0;
     }
-  };
+  }, []);
 
-  const fetchStats = async () => {
+  const fetchStats = useCallback(async () => {
     setIsLoading(true);
     try {
-      const blockedStats = getBlockedStats();
+      const blockedStats = getBlockedStatsRef.current();
 
       // Buscar trades das últimas 24h (ignorar user_id para compatibilidade)
       const { data: recentTrades } = await supabase
@@ -190,7 +206,7 @@ export const AntiLossMonitor = ({ getBlockedStats, blockedCount, forceUnblock }:
       console.error('Erro ao buscar stats:', error);
     }
     setIsLoading(false);
-  };
+  }, []);
 
   // Auto-sync ao carregar - sempre tenta sincronizar primeiro
   useEffect(() => {
@@ -223,7 +239,7 @@ export const AntiLossMonitor = ({ getBlockedStats, blockedCount, forceUnblock }:
     
     const interval = setInterval(fetchStats, 60000); // 1 min
     return () => clearInterval(interval);
-  }, []);
+  }, [fetchStats, syncPnLFromBybit, toast]);
 
   const getStatusColor = () => {
     if (blockedCount > 2) return 'text-red-500';

@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
+import type { Json } from '@/integrations/supabase/types';
 
 export interface OnChainData {
   fundingRate: number;
@@ -75,7 +76,7 @@ export interface ComprehensiveAnalysis {
   sentiment: SentimentData;
   compositeScore: number;
   scalpingConfig: ScalpingConfig;
-  aiInsights: any;
+  aiInsights: Json;
 }
 
 export const useComprehensiveAI = () => {
@@ -100,8 +101,11 @@ export const useComprehensiveAI = () => {
       } else {
         throw new Error(data?.error || 'Análise falhou');
       }
-    } catch (err: any) {
-      const msg = err.message || 'Erro na análise';
+    } catch (err: unknown) {
+      const message = err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+        ? err.message
+        : 'Erro na análise';
+      const msg = message || 'Erro na análise';
       setError(msg);
       toast.error(msg);
       return null;

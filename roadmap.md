@@ -1,17 +1,127 @@
 # Roadmap
 
-## Em andamento
-- [ ] Aba Pesquisa (chat de pesquisa de estratégias, somente leitura)
-  - [x] Tabelas strategy_leads + audit_log (RLS admin)
-  - [x] Agente de pesquisa dentro do serviço ai-market-analysis (sem chaves de exchange; sem apagar TradingView)
-  - [x] Front-end: aba Pesquisa (chat, URLs, ficha, leads)
-  - [x] Deploy + bloqueio sem login testado (401)
-  - [ ] Pesquisa real logado — não testável aqui (backend externo); usuário testar
-- [x] .env: plataforma exige que fique versionado (só chaves públicas)
+## Confiabilidade e validação (05/12/2026)
+- [ ] Conectar e validar um alerta TradingView B3 real — autorização Cloudflare recusada; nenhuma publicação externa será feita sem autorização.
+- [x] FreeLLMAPI: endereço normalizado, teste com limite de 8 s e aviso no chat sem expor segredos; resposta real depende do seu computador e túnel ligados.
+- [x] Avaliação demo com custos hipotéticos, queda acumulada e sequência de perdas (testada; leitura real exige login).
+- [x] Painel B3 avisa sinal com mais de 5 min, pregão fechado e falha de atualização.
+- [x] Intermediário Cloudflare aceita apenas origens oficiais do TradingView e alertas B3 válidos (testado).
 
-## Pendências antigas
-- [ ] Chave Bybit expirada — usuário criar Subconta de IA e cadastrar nova chave
-- [ ] Chat de trading: testar com IA real (Groq)
-- [ ] 40 alertas de segurança no banco (senhas vazadas desligada etc.)
-- [ ] B3 (WINZ25/WDOF26) não operacional — migração b3_* nunca aplicada
-- [ ] FreeLLMAPI sem endereço público (Cloudflare Tunnel pendente)
+## Correção dos erros do preview
+- [x] Tipos das análises com envelope (`ComprehensiveAIEnvelope`) e falhas tratadas retornando cache/nulo; painel validado por typecheck, lint, Vitest e E2E sem ordens reais
+- [x] Painel B3 (mini índice e mini dólar) na Visão geral, com contrato vigente, pregão, stop/alvo em pontos e R$
+
+## Correções de segurança selecionadas
+- [x] Restringir leitura de contratos, sinais, ticks e análises B3 e versões de prompts a administradores autenticados, excluindo visitantes
+- [x] Validar as cinco permissões: testes no banco para administrador, conta sem autorização, visitante e serviço interno passaram; nova verificação não detecta os cinco alertas e o gerenciador confirmou sua resolução
+
+## Concluído em 27/11/2026
+- [x] PR #1 mergeado (`da99e44`); releases `v1.0.0`, `v1.0.1`, `v1.0.2` e `v1.0.3`.
+- [x] Autenticação/RLS, 5 migrations aplicadas, Edge Functions deployadas e segredos configurados.
+- [x] Aba Pesquisa (somente leitura): tabelas, agente dentro de `ai-market-analysis` e UI com URLs, anexos e ficha estruturada.
+- [x] Bloqueios 401/403 da Pesquisa testados; pesquisa real validada por API e pela interface com sessão admin temporária (removida depois). Nenhuma ordem foi executada.
+- [x] CI com 7 checks bloqueantes, 7/7 verdes; gitleaks com allowlist dos commits antigos já revogados.
+- [x] Chat flutuante validado na UI com URL do repositório: fontes citadas, ficha e persistência no histórico.
+- [x] Chat normal com **confirmação explícita** (token HMAC assinado pelo servidor, 5 min) antes de abrir/fechar/ajustar ordens e **modo simulação** (`dry_run`) sem ordens nem escritas. Gates reaplicados na confirmação.
+- [x] CI 7/7 verde em `785fa65` (correção do check Deno com `npm ci`); `bybit-trading` redeployada pela aba **Code** (HTTP 201) e smoke test `chat_send`/`dry_run:true` validado em produção: 200, contagens inalteradas e nenhuma ordem.
+- [x] `npm audit` sem vulnerabilidades de produção: `react-router-dom` atualizado para `^7.18.7` e `audit:ci` endurecido para `--audit-level=moderate`; typecheck, testes, lint e build verdes.
+- [x] Multi-exchange no mesmo `bybit-trading` (sem nova função): Binance, OKX, Bitget, KuCoin e Gate.io em simulação por padrão, com assinantes REST, roteador, token HMAC para ordens reais e opt-in por exchange.
+- [x] B3 rodando junto com a Bybit como canal somente de sinais: contratos vigentes `WINZ26`/`WDOZ26`, webhook existente com segredo `B3_WEBHOOK_SECRET`, migration versionada e painel read-only. Nenhuma ordem B3 é enviada.
+- [x] Deploy da fase B3/multi-exchange em 27/11/2026: migration aplicada, segredo configurado, `bybit-trading`/`tradingview-webhook` redeployadas pela aba **Code** e CI 7/7 verde em `d40417e`. Smoke tests: 7 venues, `dry_run` sem ordem e webhook com 401 para assinatura inválida/ausente.
+- [x] Correção do build de produção: os helpers CJS do Rollup foram isolados em `vendor-helpers`, eliminando o ciclo `react-vendor → charts → react-vendor` que impedia a renderização (`Cannot access 'P' before initialization`). Validado no `vite preview` e no preview do Lovable após o push: painel carrega sem erros no console. CI 7/7 verde em `8853184`.
+
+## Concluído em 28/11/2026
+- [x] Rollover B3 por vigência: `b3_contracts` com `WINZ26`/`WDOZ26`, `WDOF27` (desde 02/12) e `WINF27` (desde 17/12); `WINZ25`/`WDOF26` continuam rejeitados. Migration `20261128120000` aplicada e versão registrada.
+- [x] Saúde dos provedores de IA: `aiRouter` com no máximo 1 retry em 429/5xx, `Retry-After` com teto curto e circuit breaker exposto pela action `ai_status` (sem chaves, URLs ou segredos). O painel de Observabilidade passou a mostrar o provedor ativo.
+- [x] Orçamento de risco no servidor: `-2%`/dia, 5 posições e 20 trades/dia em `autonomousRisk.ts`; `exchangeGateway` exige `riskState` e falha fechada antes de qualquer ordem real. Migration `20261128130000` aplicada, com trigger em `agent_trades` e limpeza de telemetria 30/90 dias.
+- [x] Observabilidade proativa: workflow `Daily Smoke` cobre 7 venues, `place_order` em `dry_run`, `ai_status`, webhook B3 sem assinatura (401) e assinada com `confidence:75`, erros de aplicação em 24 h e limpeza controlada. Runbook em `docs/secrets-runbook.md`.
+- [x] E2E + acessibilidade: 5 testes Playwright (console, B3/venues, `dry_run`, viewport 390 px e `axe` sem violações críticas/graves) e novo job `test-e2e` no CI, que passa a ter 8 checks bloqueantes.
+- [x] Simplificação visual: cabeçalho e resumo enxutos, detalhes secundários recolhidos em `<details>`, rótulos acessíveis e alvos mobile maiores; o robô permanece montado entre abas (`forceMount`).
+- [x] Validação local em 28/11: typecheck, `lint:ci` (116 avisos/0 erros), Vitest (20), Bun (132), build, `audit:ci` (0 vulnerabilidades), `deno check` das 3 funções bloqueantes, YAML dos workflows e Playwright (5/5) — todos verdes.
+- [x] Migrations aplicadas pelo SQL Editor com versões registradas e functions `bybit-trading`, `tradingview-webhook` e `ai-market-analysis` redeployadas pela aba **Code** com o conteúdo local colado no editor (HTTP 201). Nenhum segredo foi impresso, nenhum PAT foi criado e nenhuma ordem real foi executada.
+- [x] CI 8/8 verde no run `46076354002` (`98ef4fa`); `Daily Smoke` verde no run `46077182693`: 7 venues, `dry_run`, `ai_status` sem segredos, webhook B3 sem assinatura 401, 0 erros em 24 h e limpeza com 0 linhas. O primeiro disparo do smoke falhou porque um deploy anterior da aba **Code** ainda continha o código antigo; após colar os arquivos locais no editor e publicar novamente, o smoke passou.
+
+## Lote de 27/11/2026 (concluído e publicado)
+- [x] Inventário das Edge Functions registrado em `docs/edge-functions-inventory.md`: 12 funções com chamador ativo, nenhuma exclusão. Pontos de atenção: `ml-auto-corrector` fora do `config.toml`, contrato `predict` divergente e HMAC Bybit duplicado.
+- [x] Alertas de falha por issue do GitHub em `ci.yml` e `smoke.yml` (`GITHUB_TOKEN`, `actions/github-script@v8`), sem webhook externo novo.
+- [x] Avisos do CI tratados com `actions/checkout@v6`, `actions/setup-node@v5`, `oven-sh/setup-bun@v2` e `actions/github-script@v8`; YAML revalidado.
+- [x] Testnets paper `BYBIT_TESTNET` e `BINANCE_TESTNET` no registry/UI: `dry_run` permitido, ordem real bloqueada mesmo com `dry_run:false`, sem credenciais obrigatórias e sem dinheiro real.
+- [x] Painel de simulação unificado: 9 venues, badges de Testnet/Sinais/Simulação e botão que sempre força `dry_run:true`.
+- [x] `exchange_risk_status` somente leitura (limites de `risk_budgets`, P&L, posições, trades, kill switch e janela UTC) e nova aba **Risco** na Observabilidade, sem chaves/flags/URLs.
+- [x] Validação local verde: typecheck, lint (105 avisos/0 erros), 20 Vitest, 90 Bun de risco/exchange + 3 de HMAC, build, `deno check` de `bybit-trading` e YAML dos workflows.
+- [x] Commit/push (`7927fa5`), CI 8/8 e deploy da `bybit-trading` pela aba **Code** (HTTP 201). O primeiro smoke (#3) falhou porque o deploy ainda servia 7 venues; após novo deploy confirmado, o smoke #4 passou com 9 venues e `risk_status`.
+- [x] Limpeza final dos avisos do CI: `supabase/setup-cli@v3`, `codecov/codecov-action@v7`, `actions/upload-artifact@v7` com `if-no-files-found: ignore`, relatório HTML do Playwright (`open: "never"`) e correção dos `any`/dependências de hook em `BybitPositionsPanel`, `LargeOrdersHistory` e `AntiLossMonitor`. Commit `ee60e10`, CI 8/8 no run `46081037315` e `Daily Smoke #4` verde no run `46081494408`. Issue de alerta #2 comentada e fechada.
+- [x] UI de produção (preview Lovable) conferida: 9 venues com badges Testnet/Sinais/Simulação, contratos B3 vigentes e aba **Risco** com limites lidos do servidor, sem chaves, flags de live ou URLs.
+- [x] `B3_WEBHOOK_SECRET` configurado no GitHub Actions em 29/11/2026 (00:59 UTC), sem exposição do valor; o `Daily Smoke` #7 confirmou a assinatura B3.
+
+## Modo demo operacional (implementado em 27/11/2026)
+- [x] Modo persistente (`trading-demo-mode`): o demo é o padrão (primeiro acesso e reload abrem em paper; só a chave desligada explicitamente vai para a conta real), badge **Demo (paper)** e botão **Rodar 1 ciclo** para teste imediato.
+- [x] Ledger paper consistente: margem debitada na abertura, `demo_positions` marcada como fechada com `close_reason`, `demo_trades` com PnL realizado, saldo/PnL gravados com checagem de erro e reset que fecha posições. Alavancagem preservada no `localStorage` (a tabela não tem essa coluna).
+- [x] Isolamento total: demo não chama `place_order`, `set_trading_stop`, smart exits, pyramiding, ordens armadas, limpeza de órfãs, sincronização de PnL real nem leitura de saldo real/posições na inicialização (inclusive `useManualTradeTracker`).
+- [x] Ciclo demo determinístico: `Rodar 1 ciclo` funciona com o robô parado, ignora horários bloqueados e não depende de crédito de IA; sinal, SL/TP e margem vêm de `planDemoTrade`.
+- [x] Gráfico de operações em andamento na aba **Robô**: barras comparativas de PnL aberto por ativo para as posições Demo (paper) e Reais, sem novas chamadas à exchange.
+- [x] Correção do ledger demo: aberturas e fechamentos serializados, `id` da posição da UI gravado no banco, update com verificação de linha afetada, PnL não duplicado (o trigger de `demo_trades` já credita a conta) e UI atualizada só após a persistência. E2E confirma que o `demo_positions` não devolve posição aberta após reload.
+- [x] Regras puras e testes em `src/lib/demoTrading.ts`/`.test.ts` (margem, PnL, stop antes de take profit, persistência) e E2E que confirma zero ordens reais no demo. Manual em `docs/demo-mode.md`.
+- [x] CI/push e productionização validados com aprovação explícita: release `v1.0.7` em `bd77202`, CI #49 e `Daily Smoke` #7 verdes.
+
+## Simplificação visual (concluída em 28/11/2026)
+- [x] Organizar navegação, saldo e posições; separar controles do robô e recolher detalhes extras
+- [x] Conferir navegação e aparência no celular e computador: preview em largura desktop e em iframe de 390 px (sem overflow horizontal, abas e painel B3/corretores visíveis, zero erros no console)
+- [x] Remover rebalanceamento de carteira; navegação verificada em celular e computador, 5 testes E2E passaram sem ordens reais
+
+## Validações que dependem do usuário
+- [x] Decisão do usuário em 27/11/2026: manter apenas simulação. O `dry_run` foi validado, mas nenhuma ordem real foi autorizada ou executada; o flag `BINANCE_ENABLE_LIVE` permanece desligado.
+- [x] Release `v1.0.5` publicada em 27/11/2026 com aprovação explícita ("publicar tudo"), apontando para `daae3f7`: https://github.com/Budluk/cryptocurrency-trading-dashboard-4935/releases/tag/v1.0.5
+- [x] Release `v1.0.4` publicada em 28/11/2026 com aprovação explícita, apontando para `aaa87f9`: https://github.com/Budluk/cryptocurrency-trading-dashboard-4935/releases/tag/v1.0.4
+- [x] Release `v1.0.3` publicada em 27/11/2026 com sua aprovação, apontando para `89839e2` (inclui `c757b15`, `785fa65`, `a471a5d`, `2564baf`, `d40417e`, `ae1c80d` e `8853184`)
+- [x] Painel de Observabilidade conferido: sem erros de aplicação nas últimas 24 h (o único `ERROR` foi o comando manual de registro da migration, já corrigido)
+- [ ] Alertas de "senhas vazadas" — exigem plano Pro do Supabase
+
+## Pendências externas/opcionais
+- [ ] FreeLLMAPI sem endereço público (Cloudflare Tunnel pendente); o roteador já usa Groq/OpenAI/Lovable
+- [ ] Créditos na OpenAI/Lovable para reduzir a dependência do free tier do Groq
+- [x] `B3_WEBHOOK_SECRET` configurado no GitHub Actions e validado pelo `Daily Smoke` #7; o teste assinado passou a rodar em vez de ser pulado.
+- [ ] `ai_status` exige o JWT da própria função (`verify_jwt = true`); chamada pública não foi habilitada
+
+## Lote operacional (entradas, saídas, lucro, ordens e paper)
+- [x] PnL absoluto unificado em `src/lib/tradePnl.ts`: alavancagem define margem, não multiplica lucro; demo e fallback real usam a mesma regra
+- [x] Trailing stop no demo: ativa após 0,5% a favor, deixa 0,2% de distância, nunca afrouxa e é persistido antes de decidir a saída
+- [x] R:R mínimo das entradas lido de `ROBOT_RISK.minRiskReward` (1,7), sem número mágico no ciclo
+- [x] Rota nativa `place_order` da Bybit agora recebe `__risk_state`, então o `checkRiskBudget` server-side não é contornado
+- [x] Webhook TradingView em paper por padrão: sem `TRADINGVIEW_ENABLE_LIVE=true`, responde `orderMode:"paper"` e não envia ordem
+- [x] Migration `20261128140000_demo_ledger_versioning.sql`: `demo_trades` com RLS por usuário e trigger de crédito criado somente se não houver outro trigger
+- [x] Migration `20261128140000_demo_ledger_versioning.sql` aplicada; RLS validada com `supabase/tests/selected_read_permissions.sql` e política anônima legada removida pela migration `20261128150000_demo_trades_revoke_anonymous.sql`.
+- [x] Lote publicado: commits `8229b11` e `bd77202`, CI #49, deploy de `tradingview-webhook`/`bybit-trading` e release `v1.0.7` Latest; `Daily Smoke` #7 verde.
+
+## Fechamento operacional (29/11/2026 UTC)
+- [x] `B3_WEBHOOK_SECRET` rotacionado no Supabase (00:55 UTC) e atualizado no GitHub Actions (00:59 UTC), sem expor o valor; `tradingview-webhook` redeployado.
+- [x] `Daily Smoke` #7 verde (`46209107668`): webhook B3 assinado `ignored`, `place_order` em `dry_run` e 0 erros de aplicação.
+- [x] Release `v1.0.7` permanece Latest em `bd77202`; CI #49 verde e nenhuma ordem real executada.
+
+## Conexão segura TradingView B3
+- [x] Scripts de relay com assinatura HMAC v1 adicionados em `relay/` (`cloudflare-worker.js`, `relay-b3.mjs` e README), sem segredo no código.
+- [x] `tradingview-webhook` com HMAC v1 (`X-B3-Timestamp` + `timestamp.corpo`) redeployada pela aba **Code** em 04/12/2026; requisição sem assinatura e com assinatura falsa retornam 401.
+- [x] `Daily Smoke` atualizado para assinar `timestamp.corpo` e enviar `X-B3-Timestamp`, evitando falha do passo assinado.
+- [ ] Criar a conta/Worker Cloudflare, configurar `B3_WEBHOOK_SECRET` no relay e usar a URL do Worker no TradingView; depois validar um alerta real no painel.
+
+## Chat com gráfico ao vivo (01–02/12/2026)
+- [x] Card "Operação ao vivo" no chat com velas da Bybit, somente leitura (`d3e13cf`).
+- [x] Posição real via `get_positions`, regime EMA 8/21, RVOL, ATR e volume (`18dc1bf`).
+- [x] Timeframes 1m/5m/15m, tooltip OHLCV, distâncias, risco em USDT, cópia da ficha e estado encerrado (`541d4e3`).
+- [x] Abertura simulada (`dry_run`) também ganha o card "Simulação ao vivo", sem consultar posições reais (`8f5b330`).
+- [x] `bybit-trading` redeployada pela aba **Code** em 02/12/2026; o conteúdo publicado foi conferido por hash contra o commit `8f5b330`. Nenhum segredo foi impresso ou criado.
+- [x] Lógica da operação ativa extraída para `src/lib/activeTrade.ts` e coberta por 10 testes (executada x simulada, fechamento por símbolo, stop ajustado e entrada estimada).
+- [x] Card do chat confere stop, alavancagem e R:R contra os limites do robô (`src/lib/tradeRiskChecks.ts`, 9 testes): selo verde/vermelho por item, oculto quando a entrada é estimada, e o mesmo resumo entra na ficha copiada.
+- [x] Teste de componente do card cobre selos aprovado/reprovado, entrada estimada e ausência de `get_positions` na simulação (`TradeLiveChart.test.tsx`, 5 testes).
+- [x] E2E do modo demo estabilizado: a fronteira "depois do demo" passou a ser marcada após o estado demo assentar, eliminando a corrida com uma leitura `get_positions` em voo.
+- [x] Validação: `typecheck`, `lint:ci` com 0 avisos, 66 testes, build e E2E 6/6 verdes. Nenhuma ordem real executada.
+
+## Diagnóstico da IA no chat
+- [x] Botão manual de diagnóstico no chat com provedor, fallback, tempo e tentativas (via `ai-market-analysis`/`research_ai_diagnostic`, sem gateway gerenciado e sem vazar segredos).
+- [x] Validação local: typecheck/lint/Vitest/build/E2E verdes e publicação no Lovable (https://cryptocurrency-trading-dashboard-4935.lovable.app/).
+- [x] Deploy manual da `ai-market-analysis` pela aba **Code** em 04/12/2026, incluindo `_shared/aiRouter.ts`, `_shared/aiDiagnostic.ts` e `_shared/researchAgent.ts`.
+- [x] Diagnóstico liberado a qualquer sessão autenticada (o botão fica no chat; a aba **Pesquisa** continua restrita a administradores) e com 64 tokens para modelos de raciocínio não devolverem conteúdo vazio.
+- [x] Resposta real validada no app publicado: `success=true`, provedor `groq` (fallback), `freellmapi` com falha de conexão, ~0,4 s, sem chaves, URLs ou corpo de resposta.
+
+## Sinais B3 antes da entrada
+- [x] Painel B3 mostra compra/venda, entrada prevista, stop, alvo e horário para WIN/WDO, filtrando apenas sinal não executado do contrato vigente (`latestB3PreEntry`), com badge “Sem execução” e histórico; testes em `src/lib/b3Contracts.test.ts` (9 testes). (commit `9fa0ab0`)

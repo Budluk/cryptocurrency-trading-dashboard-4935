@@ -1,4 +1,11 @@
+import { verifyB3Signature, b3EventId } from './b3Authentication.ts';
 import { createClient } from "npm:@supabase/supabase-js@2.57.4";
+import { checkRateLimit, createRateLimitResponse, getClientIdentifier, rateLimitHeaders } from '../_shared/rateLimit.ts';
+import { RISK, clampLeverage, stopDistancePct } from '../_shared/autonomousRisk.ts';
+import { guardFromState, dailyReview } from '../_shared/autonomousAgent.ts';
+import { reconcileSymbolExits } from '../_shared/agentExits.ts';
+import { b3SignalRow, b3TickRow, describeB3Alert, validateB3Alert } from '../_shared/b3Signals.ts';
+import { isB3Symbol } from '../_shared/exchangeRegistry.ts';
 
 
 const corsHeaders = {
@@ -60,7 +67,7 @@ function calculateOptimalSLTP(
   
   // 🎯 R:R MÍNIMO de 2:1 - FORÇADO
   const MIN_RR = 2.0;
-  let tpPercent = slPercent * MIN_RR;
+  const tpPercent = slPercent * MIN_RR;
   
   // Calcular valores absolutos
   const slDecimal = slPercent / 100;
@@ -166,6 +173,14 @@ Deno.serve(async (req) => {
     return new Response(null, { headers: corsHeaders });
   }
 
+  if (req.method !== 'POST') return new Response(null, { status: 405, headers: { ...corsHeaders, Allow: 'POST' } });
+
+  // Rate limiting: 30 req/min per client (IP/API key/user)
+  const rateLimitResult = await checkRateLimit(getClientIdentifier(req), { maxRequests: 30, windowMs: 60_000 });
+  if (!rateLimitResult.allowed) {
+    return createRateLimitResponse(rateLimitResult, corsHeaders);
+  }
+
   const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
   const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
   const supabase = createClient(supabaseUrl, supabaseKey);
@@ -174,20 +189,33 @@ Deno.serve(async (req) => {
     // ==========================================
     // SECURITY: Webhook signature verification (REQUIRED)
     // ==========================================
-    const webhookSecret = Deno.env.get('TRADINGVIEW_WEBHOOK_SECRET');
-    
+    const body = await req.text();
+    if (new TextEncoder().encode(body).length > 8192) return new Response(null, { status: 413, headers: corsHeaders });
+    let peek: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(body);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+      peek = parsed;
+    } catch { return new Response(JSON.stringify({ error: 'Invalid JSON' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }); }
+    // B3 entra no MESMO webhook (o plano não permite nova função), com segredo
+    // próprio e canal somente de sinais — nunca chega ao place_order.
+    const b3Ticker = /^(WIN|WDO)[A-Z0-9]*$/i.test(String(peek?.symbol ?? ''));
+    const isB3 = peek?.market === 'B3' || peek?.exchange === 'B3' || isB3Symbol(peek?.symbol) || b3Ticker;
+    const secretName = isB3 ? 'B3_WEBHOOK_SECRET' : 'TRADINGVIEW_WEBHOOK_SECRET';
+    const webhookSecret = Deno.env.get(secretName);
+
     // CRITICAL: Reject all requests if secret not configured
     if (!webhookSecret) {
-      console.error('❌ TRADINGVIEW_WEBHOOK_SECRET not configured - rejecting request');
+      console.error(`❌ ${secretName} not configured - rejecting request`);
       return new Response(
         JSON.stringify({ error: 'Webhook authentication not configured' }),
         { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
-    
-    const signature = req.headers.get('X-TradingView-Signature');
-    const body = await req.text();
-    
+
+    const signature = req.headers.get(isB3 ? 'X-B3-Signature' : 'X-TradingView-Signature')
+      ?? req.headers.get('X-TradingView-Signature');
+
     if (!signature) {
       console.error('❌ Missing webhook signature');
       return new Response(
@@ -195,7 +223,7 @@ Deno.serve(async (req) => {
         { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
-    
+
     // Verify HMAC signature
     const encoder = new TextEncoder();
     const key = await crypto.subtle.importKey(
@@ -205,19 +233,27 @@ Deno.serve(async (req) => {
       false,
       ['verify']
     );
-    
-    const signatureBuffer = Uint8Array.from(
-      atob(signature),
-      c => c.charCodeAt(0)
-    );
-    
-    const isValid = await crypto.subtle.verify(
+
+    let signatureBuffer: Uint8Array<ArrayBuffer>;
+    try {
+      const decoded = Uint8Array.from(atob(signature), (c) => c.charCodeAt(0));
+      signatureBuffer = new Uint8Array(new ArrayBuffer(decoded.byteLength));
+      signatureBuffer.set(decoded);
+    } catch {
+      return new Response(
+        JSON.stringify({ error: 'Invalid signature encoding' }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    const legacyValid = await crypto.subtle.verify(
       'HMAC',
       key,
       signatureBuffer,
       encoder.encode(body)
     );
-    
+
+    const isValid = isB3 ? await verifyB3Signature(body, signature, req.headers.get('X-B3-Timestamp'), webhookSecret) : legacyValid;
     if (!isValid) {
       console.error('❌ Invalid webhook signature');
       return new Response(
@@ -225,9 +261,46 @@ Deno.serve(async (req) => {
         { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
-    
-    const data: TradingViewAlert = JSON.parse(body);
-    console.log("✅ TradingView webhook received (verified)");
+
+    const data = peek as unknown as TradingViewAlert & { market?: string; exchange?: string };
+    console.log(`✅ ${isB3 ? 'B3' : 'TradingView'} webhook received (verified)`);
+
+    if (isB3) {
+      const checked = validateB3Alert({
+        action: data.action, symbol: data.symbol, price: Number(data.price),
+        confidence: Number(data.confidence), qty: Number(data.qty),
+        atr: Number(data.atr), rsi: Number(data.rsi),
+        stop_loss: Number(data.stop_loss), take_profit: Number(data.take_profit),
+        leverage: Number(data.leverage), market: 'B3', exchange: 'B3',
+      });
+      if (!checked.ok) {
+        return new Response(
+          JSON.stringify({ status: 'ignored', reason: checked.reason, mode: 'signal_only' }),
+          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      const alert = checked.alert;
+      const signalKey = `B3:${alert.symbol}:${alert.side}`;
+      if (!canExecute(signalKey, 5000)) {
+        return new Response(
+          JSON.stringify({ status: 'ignored', reason: 'duplicate', mode: 'signal_only' }),
+          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      const now = new Date();
+      const { error: signalError } = await supabase.from('b3_signals').insert({
+        ...b3SignalRow(alert, 'tradingview-webhook', now), id: await b3EventId(body),
+      });
+      if (signalError?.code === '23505') return new Response(JSON.stringify({ status: 'ignored', reason: 'duplicate', mode: 'signal_only' }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+      if (signalError) throw signalError;
+      const { error: tickError } = await supabase.from('b3_ticks').insert(b3TickRow(alert, now));
+      if (tickError) console.error('B3 tick persistence failed');
+      console.log(`✅ B3 signal registrado: ${describeB3Alert(alert)} (sem ordem)`);
+      return new Response(
+        JSON.stringify({ status: 'recorded', mode: 'signal_only', symbol: alert.symbol, side: alert.side }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
 
     // Validação básica
     if (!data.action || !data.symbol || !data.confidence || !data.price) {
@@ -274,16 +347,44 @@ Deno.serve(async (req) => {
 
     console.log(`✅ Signal validated: ${validation.adjustedConfidence}% - ${validation.reason}`);
 
-    // Calcular alavancagem baseada em volatilidade (ATR)
-    let leverage = data.leverage || 20; // Default 20x
-    if (data.atr && data.price) {
-      const volatilityPct = (data.atr / data.price) * 100;
-      if (volatilityPct > 3) leverage = 10;
-      else if (volatilityPct > 2) leverage = 15;
-      else if (volatilityPct > 1) leverage = 20;
-      else leverage = 25;
+    // Gate de memória do agente autônomo: kill switch, blacklist e horários
+    // valem também para sinais vindos da TradingView.
+    const { data: agentStates } = await supabase
+      .from('agent_state')
+      .select('*')
+      .eq('symbol', data.symbol)
+      .order('updated_at', { ascending: false })
+      .limit(1);
+    const agentState = agentStates?.[0] ?? null;
+    const { data: recentTrades } = await supabase
+      .from('agent_trades')
+      .select('result, pnl_pct, closed_at, opened_at')
+      .eq('symbol', data.symbol)
+      .order('opened_at', { ascending: false })
+      .limit(200);
+    const review = dailyReview(recentTrades ?? []);
+    const volatilityPct = data.atr && data.price ? (data.atr / data.price) * 100 : undefined;
+    const gate = guardFromState(
+      agentState,
+      { price: Number(data.price) || undefined, atrPct: volatilityPct },
+      new Date().getUTCHours(),
+      new Date(),
+      review.trades ? review.winRate : undefined,
+    );
+    if (!gate.tradable) {
+      const reason = gate.reasons.join('; ') || 'risk_gate';
+      console.log(`⛔ Risk gate blocked ${data.symbol}: ${reason}`);
+      return new Response(
+        JSON.stringify({ status: "ignored", reason: "risk_gate", detail: reason }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
     }
-    
+
+    // Alavancagem limitada ao mesmo RISK usado pelo chat (3x-6x, teto 8x).
+    const requestedLeverage = Number(data.leverage) || (volatilityPct !== undefined
+      ? (volatilityPct > 3 ? RISK.minLeverage : volatilityPct > 2 ? 4 : volatilityPct > 1 ? 5 : RISK.maxLeverage)
+      : RISK.maxLeverage);
+    const leverage = clampLeverage(requestedLeverage);
     console.log(`📊 Setting leverage: ${leverage}x`);
 
     // Primeiro, setar a alavancagem
@@ -306,41 +407,67 @@ Deno.serve(async (req) => {
     }
 
     // 🔧 CORREÇÃO CRÍTICA: Recalcular SL/TP para garantir R:R >= 2:1
-    const { stopLoss, takeProfit, riskReward } = calculateOptimalSLTP(
+    const optimal = calculateOptimalSLTP(
       data.price,
       data.action,
       data.atr,
       data.stop_loss,
       data.take_profit
     );
+    let stopLoss = optimal.stopLoss;
+    const takeProfit = optimal.takeProfit;
+    // Teto único de distância do stop: 0,5% (mesmo limite do chat).
+    if (stopDistancePct(data.price, stopLoss) > RISK.maxStopPct) {
+      stopLoss = data.action === 'buy'
+        ? data.price * (1 - RISK.maxStopPct / 100)
+        : data.price * (1 + RISK.maxStopPct / 100);
+    }
+    const riskReward = stopDistancePct(data.price, stopLoss) > 0
+      ? Math.abs(takeProfit - data.price) / Math.abs(data.price - stopLoss)
+      : 0;
 
     console.log(`📊 Final SL: ${stopLoss.toFixed(4)} | TP: ${takeProfit.toFixed(4)} | R:R: ${riskReward.toFixed(1)}:1`);
 
-    // Chamar edge function de trading do Bybit - MODO REAL ATIVADO
-    const { data: tradeResult, error: tradeError } = await supabase.functions.invoke('bybit-trading', {
-      body: {
-        action: 'place_order',
-        isTestnet: false, // ⚡ CONTA REAL ATIVA
-        params: {
-          category: 'linear',
-          symbol: data.symbol,
-          side: data.action === 'buy' ? 'Buy' : 'Sell',
-          orderType: 'Market',
-          qty: data.qty.toString(),
-          leverage: leverage,
-          stopLoss: stopLoss.toFixed(4),
-          takeProfit: takeProfit.toFixed(4),
-          timeInForce: 'GTC'
+    // Ordens reais exigem opt-in explícito no servidor. Sem a flag, o sinal é
+    // registrado e devolvido como paper — nunca abre posição na corretora.
+    const liveTrading = Deno.env.get('TRADINGVIEW_ENABLE_LIVE') === 'true';
+    let tradeResult: unknown;
+    if (liveTrading) {
+      const { data: placed, error: tradeError } = await supabase.functions.invoke('bybit-trading', {
+        body: {
+          action: 'place_order',
+          isTestnet: false,
+          params: {
+            category: 'linear',
+            symbol: data.symbol,
+            side: data.action === 'buy' ? 'Buy' : 'Sell',
+            orderType: 'Market',
+            qty: data.qty.toString(),
+            leverage: leverage,
+            stopLoss: stopLoss.toFixed(4),
+            takeProfit: takeProfit.toFixed(4),
+            timeInForce: 'GTC'
+          }
         }
+      });
+
+      if (tradeError) {
+        console.error("❌ Trading error:", tradeError);
+        throw tradeError;
       }
-    });
-
-    if (tradeError) {
-      console.error("❌ Trading error:", tradeError);
-      throw tradeError;
+      tradeResult = placed;
+      console.log("✅ Trade executed:", tradeResult);
+    } else {
+      tradeResult = {
+        simulated: true,
+        reason: 'TRADINGVIEW_ENABLE_LIVE not enabled',
+        symbol: data.symbol,
+        side: data.action === 'buy' ? 'Buy' : 'Sell',
+        qty: Number(data.qty),
+        price: Number(data.price),
+      };
+      console.log("🧪 [PAPER] Sinal registrado sem ordem real:", tradeResult);
     }
-
-    console.log("✅ Trade executed:", tradeResult);
 
     // System user ID for webhook-initiated logs (required by NOT NULL constraint)
     const SYSTEM_USER_ID = '00000000-0000-0000-0000-000000000001';
@@ -373,15 +500,51 @@ Deno.serve(async (req) => {
       console.error("⚠️ Log error:", logError);
     }
 
+    // Memória do agente autônomo: antes de abrir um novo registro, reconcilia
+    // saídas por SL/TP da posição anterior (o preço pode ter cruzado o nível
+    // entre dois sinais, sem passar pelo chat).
+    const exitReconciliation = await reconcileSymbolExits(supabase, data.symbol, Number(data.price));
+    if (exitReconciliation.errors.length) {
+      console.warn('⚠️ reconciliação de saídas:', exitReconciliation.errors);
+    }
+
+    // Abre o registro para que o dailyReview e os gates futuros tenham dados
+    // reais deste sinal.
+    const { error: tradeMemoryError } = await supabase.from('agent_trades').insert({
+      user_id: SYSTEM_USER_ID,
+      symbol: data.symbol,
+      side: data.action === 'buy' ? 'Buy' : 'Sell',
+      entry: Number(data.price),
+      stop_loss: stopLoss,
+      take_profit: takeProfit,
+      qty: Number(data.qty),
+      result: 'open',
+      opened_at: new Date().toISOString(),
+    });
+    if (tradeMemoryError) console.error('⚠️ agent_trades insert error:', tradeMemoryError);
+
+    const { error: stateMemoryError } = await supabase.from('agent_state').upsert({
+      user_id: SYSTEM_USER_ID,
+      symbol: data.symbol,
+      last_signal_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'user_id,symbol' });
+    if (stateMemoryError) console.error('⚠️ agent_state upsert error:', stateMemoryError);
+
     return new Response(
       JSON.stringify({ 
         status: "success", 
+        orderMode: liveTrading ? 'live' : 'paper',
         trade: tradeResult,
         validation,
         riskManagement: {
           stopLoss,
           takeProfit,
           riskReward
+        },
+        agentMemory: {
+          reconciledExits: exitReconciliation.exits.length,
+          errors: exitReconciliation.errors.length
         }
       }),
       { 
@@ -391,11 +554,11 @@ Deno.serve(async (req) => {
     );
 
   } catch (error: any) {
-    console.error("❌ Webhook error:", error);
+    console.error("Webhook processing failed");
     return new Response(
       JSON.stringify({ 
         status: "error", 
-        message: error.message 
+        message: "Não foi possível processar o alerta" 
       }),
       { 
         status: 500, 

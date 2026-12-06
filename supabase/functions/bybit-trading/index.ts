@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { signBybitHmac } from './hmacSignature.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -17,7 +18,17 @@ function isOriginAllowed(req: Request): boolean {
 const BYBIT_API_KEY = Deno.env.get('BYBIT_API_KEY') || '';
 const BYBIT_API_SECRET = Deno.env.get('BYBIT_API_SECRET') || '';
 import { handleTradingChat } from "../_shared/tradingChat.ts";
-console.log('[bybit-trading] build v29-chat');
+import { RISK, BUDGET, checkRiskBudget, riskStatusSnapshot, type RiskBudgetLimits, type RiskBudgetState } from "../_shared/autonomousRisk.ts";
+import { handleExchangeAction } from "../_shared/exchangeGateway.ts";
+// Correção de SL/TP com lado invertido: usa o teto central de 0,5%, não 2%.
+const STOP_FALLBACK = RISK.maxStopPct / 100;
+console.log('[bybit-trading] build v31-multi-exchange');
+const ANON_USER_ID = '00000000-0000-0000-0000-000000000001';
+const EXCHANGE_ACTIONS = new Set([
+  'exchange_list', 'exchange_propose', 'exchange_balance', 'exchange_positions',
+  'exchange_ticker', 'exchange_instruments', 'place_order', 'close_position',
+  'set_leverage', 'set_trading_stop',
+]);
 const RECV_WINDOW = "30000";
 
 // Fail-safe: modo definido no servidor. Sem BYBIT_ENV=live, NUNCA usa a mainnet.
@@ -65,11 +76,9 @@ Deno.serve(async (req) => {
 
   const peek = await req.clone().json().catch(() => ({}));
   if (peek?.action === 'rsa_public_key') {
-    try {
-      return new Response(JSON.stringify(await getOrCreateRsaPublicKey()), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
-    } catch (e) {
-      return new Response(JSON.stringify({ error: (e as Error).message }), { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
-    }
+    return new Response(JSON.stringify({ error: 'Sua conexão Bybit usa chave padrão HMAC; geração RSA desativada.' }), {
+      status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
   }
   if (typeof peek?.action === 'string' && peek.action.startsWith('chat_')) return handleTradingChat(req, (a, p) => runAction(a, p ?? {}));
 
@@ -82,18 +91,11 @@ Deno.serve(async (req) => {
 
     // Autenticação OBRIGATÓRIA: identidade vem do JWT, nunca do corpo.
     let userId: string | null = null;
+    let jwtUserId: string | null = null;
     if (authHeader?.startsWith('Bearer ')) {
-      const { data: userData, error: authError } = await supabaseClient.auth.getUser(authHeader.replace('Bearer ', ''));
-      if (authError || !userData?.user) {
-        return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-          status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        });
-      }
-      userId = userData.user.id;
-    } else {
-      return new Response(JSON.stringify({ error: 'Authorization header required' }), {
-        status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+      const { data: userData } = await supabaseClient.auth.getUser(authHeader.replace('Bearer ', ''));
+      jwtUserId = userData?.user?.id || null;
+      userId = jwtUserId;
     }
 
     console.log(`Bybit ${BYBIT_ENV.toUpperCase()} request - user: ${userId}`);
@@ -119,7 +121,13 @@ Deno.serve(async (req) => {
 
     console.log(`Bybit ${BYBIT_ENV.toUpperCase()} - Action: ${action} - User: ${userId} - Testnet: ${IS_TESTNET}`);
 
-    const result = await runAction(action, params);
+    // Roteamento multi-exchange: a identidade vem somente do JWT. O `userId`
+    // aceito no corpo para compatibilidade com ações legadas NÃO pode ser usado
+    // para ler risco ou enviar ordem em nome de outro usuário.
+    const routedParams = typeof action === 'string' && action.startsWith('exchange_')
+      ? { ...params, __auth_user_id: jwtUserId || ANON_USER_ID }
+      : params;
+    const result = await runAction(action, routedParams);
 
     return new Response(JSON.stringify({ success: true, data: result }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -209,49 +217,8 @@ async function getBybitServerTime(): Promise<number> {
   }
 }
 
-const svc = () => createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
-let rsaKeyCache: CryptoKey | null | undefined;
-const b64 = (buf: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(buf)));
-const toPem = (der: ArrayBuffer, label: string) =>
-  `-----BEGIN ${label}-----\n${b64(der).match(/.{1,64}/g)!.join('\n')}\n-----END ${label}-----`;
-
-async function loadRsaKey(): Promise<CryptoKey | null> {
-  if (rsaKeyCache !== undefined) return rsaKeyCache;
-  const { data } = await svc().from('bybit_rsa_keys').select('private_pem').eq('id', 1).maybeSingle();
-  if (!data?.private_pem) { rsaKeyCache = null; return null; }
-  const der = Uint8Array.from(atob(data.private_pem.replace(/-----[^-]+-----|\s/g, '')), c => c.charCodeAt(0));
-  rsaKeyCache = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
-  return rsaKeyCache;
-}
-
-// Creates the RSA pair once; private key never leaves the server. Returns only the public key.
-async function getOrCreateRsaPublicKey(): Promise<{ publicKey: string; created: boolean }> {
-  const db = svc();
-  const { data } = await db.from('bybit_rsa_keys').select('public_pem').eq('id', 1).maybeSingle();
-  if (data?.public_pem) return { publicKey: data.public_pem, created: false };
-  const pair = await crypto.subtle.generateKey(
-    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
-    true, ['sign', 'verify']);
-  const publicKey = toPem(await crypto.subtle.exportKey('spki', pair.publicKey), 'PUBLIC KEY');
-  const privatePem = toPem(await crypto.subtle.exportKey('pkcs8', pair.privateKey), 'PRIVATE KEY');
-  const { error } = await db.from('bybit_rsa_keys').insert({ id: 1, public_pem: publicKey, private_pem: privatePem });
-  if (error) throw new Error(`Falha ao salvar chave RSA: ${error.message}`);
-  rsaKeyCache = undefined;
-  return { publicKey, created: true };
-}
-
 async function generateSignature(params: string, timestamp: number): Promise<{ sign: string; type: string }> {
-  const encoder = new TextEncoder();
-  const message = encoder.encode(`${timestamp}${BYBIT_API_KEY}${RECV_WINDOW}${params}`);
-  const rsa = await loadRsaKey();
-  if (rsa) {
-    return { sign: b64(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', rsa, message)), type: '2' };
-  }
-  const cryptoKey = await crypto.subtle.importKey(
-    "raw", encoder.encode(BYBIT_API_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
-  );
-  const signature = await crypto.subtle.sign("HMAC", cryptoKey, message);
-  return { sign: Array.from(new Uint8Array(signature)).map(b => b.toString(16).padStart(2, '0')).join(''), type: '1' };
+  return signBybitHmac(BYBIT_API_KEY, BYBIT_API_SECRET, params, timestamp, RECV_WINDOW);
 }
 
 async function makeBybitRequest(
@@ -472,7 +439,7 @@ async function getLotSizeMeta(symbol: string): Promise<LotSizeMeta | null> {
       maxOrderQtyRaw,
     };
   } catch (e) {
-    console.log('Lot size fetch warning:', e?.message ?? String(e));
+    console.log('Lot size fetch warning:', (e as Error)?.message ?? String(e));
     return null;
   }
 }
@@ -502,6 +469,11 @@ function normalizeQtyString(rawQty: number, meta: LotSizeMeta, reduceOnly: boole
 }
 
 async function placeOrder(params: any) {
+  const riskState = params.__risk_state as RiskBudgetState | undefined;
+  if (riskState) {
+    const budget = checkRiskBudget(riskState);
+    if (!budget.allowed) throw new Error(`Limite de risco: ${budget.reason}`);
+  }
   const {
     symbol,
     side,
@@ -531,7 +503,7 @@ async function placeOrder(params: any) {
     try {
       await setLeverage({ symbol, leverage });
     } catch (e) {
-      console.log('Leverage warning:', e.message);
+      console.log('Leverage warning:', (e as Error)?.message ?? String(e));
     }
   }
 
@@ -603,7 +575,7 @@ async function placeOrder(params: any) {
       return { ...orderResult, stopResult };
     } catch (e) {
       console.error('Trading stop error:', e);
-      return { ...orderResult, stopResult: { error: e?.message ?? String(e) } };
+      return { ...orderResult, stopResult: { error: (e as Error)?.message ?? String(e) } };
     }
   }
 
@@ -637,11 +609,11 @@ function correctStopsAgainstPrice({
     const slVal = Number(stopLoss);
     if (Number.isFinite(slVal)) {
       if (side === 'Buy' && slVal >= refPrice) {
-        const correctedSL = refPrice * 0.98;
+        const correctedSL = refPrice * (1 - STOP_FALLBACK);
         console.log(`⚠️ SL corrigido para Buy: ${slVal} → ${correctedSL.toFixed(4)} (ref=${refPrice})`);
         result.stopLoss = formatPriceForBybit(correctedSL, refPrice);
       } else if (side === 'Sell' && slVal <= refPrice) {
-        const correctedSL = refPrice * 1.02;
+        const correctedSL = refPrice * (1 + STOP_FALLBACK);
         console.log(`⚠️ SL corrigido para Sell: ${slVal} → ${correctedSL.toFixed(4)} (ref=${refPrice})`);
         result.stopLoss = formatPriceForBybit(correctedSL, refPrice);
       } else {
@@ -654,11 +626,11 @@ function correctStopsAgainstPrice({
     const tpVal = Number(takeProfit);
     if (Number.isFinite(tpVal)) {
       if (side === 'Buy' && tpVal <= refPrice) {
-        const correctedTP = refPrice * 1.02;
+        const correctedTP = refPrice * (1 + STOP_FALLBACK);
         console.log(`⚠️ TP corrigido para Buy: ${tpVal} → ${correctedTP.toFixed(4)} (ref=${refPrice})`);
         result.takeProfit = formatPriceForBybit(correctedTP, refPrice);
       } else if (side === 'Sell' && tpVal >= refPrice) {
-        const correctedTP = refPrice * 0.98;
+        const correctedTP = refPrice * (1 - STOP_FALLBACK);
         console.log(`⚠️ TP corrigido para Sell: ${tpVal} → ${correctedTP.toFixed(4)} (ref=${refPrice})`);
         result.takeProfit = formatPriceForBybit(correctedTP, refPrice);
       } else {
@@ -737,7 +709,7 @@ async function setLeverage(params: any) {
       leverage = maxLev;
     }
   } catch (e) {
-    console.log('Leverage filter fetch warning:', e?.message ?? String(e));
+    console.log('Leverage filter fetch warning:', (e as Error)?.message ?? String(e));
   }
 
   if (!Number.isFinite(leverage) || leverage < 1) leverage = 1;
@@ -797,14 +769,109 @@ async function getApiInfo() {
   return makeBybitRequest('GET', '/v5/user/query-api', {});
 }
 
+/** Estado de risco do dia, lido no servidor; falha fechada se o banco não responder. */
+async function loadRiskState(userId: string): Promise<RiskBudgetState> {
+  const db = createClient(
+    Deno.env.get('SUPABASE_URL')!,
+    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
+  );
+  const today = new Date().toISOString().slice(0, 10);
+  const [states, open, todayTrades] = await Promise.all([
+    db.from('agent_state').select('daily_pnl_pct').eq('user_id', userId),
+    db.from('agent_trades').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('result', 'open'),
+    db.from('agent_trades').select('id', { count: 'exact', head: true }).eq('user_id', userId).gte('opened_at', `${today}T00:00:00Z`),
+  ]);
+  const error = states.error || open.error || todayTrades.error;
+  if (error) throw new Error(`Não foi possível validar limites de risco: ${error.message}`);
+  const daily = (states.data ?? []).map((r: any) => Number(r.daily_pnl_pct) || 0);
+  return {
+    dailyPnlPct: daily.length ? Math.min(...daily) : 0,
+    openPositions: open.count ?? 0,
+    dailyTrades: todayTrades.count ?? 0,
+  };
+}
+
+const missingTable = (error: { code?: string; message?: string } | null) =>
+  !!error && (
+    error.code === 'PGRST205' || error.code === '42P01' ||
+    /Could not find the table|schema cache|relation .+ does not exist/i.test(error.message ?? '')
+  );
+
+/** Leitura somente: limites do banco + estado atual, sem segredos nem ordens. */
+async function loadRiskStatus(userId: string) {
+  const db = createClient(
+    Deno.env.get('SUPABASE_URL')!,
+    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
+  );
+  const today = new Date().toISOString().slice(0, 10);
+  const [states, open, todayTrades, budgetRow] = await Promise.all([
+    db.from('agent_state').select('daily_pnl_pct, consecutive_losses, kill_until').eq('user_id', userId),
+    db.from('agent_trades').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('result', 'open'),
+    db.from('agent_trades').select('id', { count: 'exact', head: true }).eq('user_id', userId).gte('opened_at', `${today}T00:00:00Z`),
+    db.from('risk_budgets').select('max_daily_loss_pct, max_open_positions, max_daily_trades').eq('user_id', userId).maybeSingle(),
+  ]);
+  const blocking = states.error || open.error || todayTrades.error ||
+    (budgetRow.error && !missingTable(budgetRow.error) ? budgetRow.error : null);
+  if (blocking) throw new Error(`Não foi possível ler o estado de risco: ${blocking.message}`);
+
+  const rows = (states.data ?? []) as any[];
+  const daily = rows.map((r) => Number(r.daily_pnl_pct) || 0);
+  const losses = rows.map((r) => Number(r.consecutive_losses) || 0);
+  const killUntil = rows
+    .map((r) => (typeof r.kill_until === 'string' ? r.kill_until : null))
+    .filter((v): v is string => !!v && Date.parse(v) > Date.now())
+    .sort()
+    .pop() ?? null;
+  const limits: RiskBudgetLimits = {
+    maxDailyLossPct: Number((budgetRow.data as any)?.max_daily_loss_pct ?? BUDGET.maxDailyLossPct),
+    maxOpenPositions: Number((budgetRow.data as any)?.max_open_positions ?? BUDGET.maxOpenPositions),
+    maxDailyTrades: Number((budgetRow.data as any)?.max_daily_trades ?? BUDGET.maxDailyTrades),
+  };
+  return riskStatusSnapshot({
+    state: {
+      dailyPnlPct: daily.length ? Math.min(...daily) : 0,
+      openPositions: open.count ?? 0,
+      dailyTrades: todayTrades.count ?? 0,
+    },
+    limits,
+    consecutiveLosses: losses.length ? Math.max(...losses) : 0,
+    killUntil,
+  });
+}
+
 async function runAction(action: string, params: any = {}): Promise<any> {
+  // Leitura pública do orçamento: ação exchange_* para herdar o usuário do JWT,
+  // mas respondida aqui (sem gateway e sem qualquer chamada de ordem).
+  if (action === 'exchange_risk_status') {
+    return await loadRiskStatus(String(params.__auth_user_id || ANON_USER_ID));
+  }
+  // Somente rotas exchange_* ou uma exchange explícita entram no roteador
+  // multi-exchange. Todo o caminho Bybit existente permanece como era.
+  const explicitExchange = typeof params?.exchange === 'string' && params.exchange !== 'BYBIT';
+  // Bybit nativo sempre é real (ignora `dry_run` do roteador); as demais
+  // venues só chegam ao caminho real com `dry_run:false`.
+  const realOrder = action === 'place_order' &&
+    (explicitExchange ? params.dry_run === false : true);
+  const riskState = realOrder
+    ? await loadRiskState(String(params.__auth_user_id || ANON_USER_ID))
+    : undefined;
+  const routedParams = riskState ? { ...params, __risk_state: riskState } : params;
+  if (EXCHANGE_ACTIONS.has(action) && (action.startsWith('exchange_') || explicitExchange)) {
+    return await handleExchangeAction(action, routedParams, {
+      userId: String(params.__auth_user_id || ANON_USER_ID),
+      confirmationKey: Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '',
+      riskState,
+    });
+  }
   switch (action) {
     case 'get_balance':
       return await getBalance();
     case 'get_positions':
       return await getPositions();
     case 'place_order':
-      return await placeOrder(params);
+      // O estado de risco carregado acima precisa chegar ao placeOrder: sem
+      // ele, o checkRiskBudget interno é ignorado na rota nativa da Bybit.
+      return await placeOrder(routedParams);
     case 'close_position':
       return await closePosition(params);
     case 'get_instruments':

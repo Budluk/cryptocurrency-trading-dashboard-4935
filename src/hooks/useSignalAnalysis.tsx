@@ -23,6 +23,41 @@ export interface SignalAnalysisResult {
   pullbackCandle?: boolean;
 }
 
+/** Payload da edge function de análise abrangente (mantém o contrato dinâmico existente). */
+interface ComprehensiveAIAnalysis {
+  compositeScore: number;
+  scalpingConfig: {
+    action: 'buy' | 'sell' | 'wait';
+    confidence: number;
+    support5m: number;
+    resistance5m: number;
+  };
+  technical: {
+    m1: {
+      signal: string; rsi: number; score: number;
+      emaCrossover?: string; volumeAboveAvg?: boolean; volumeRatio?: number;
+      isLateral?: boolean; priceAboveVwap?: boolean; priceBelowVwap?: boolean;
+      ema?: { ema9: number; ema21: number; ema50: number };
+      vwap?: number;
+      macd?: { histogram: number };
+    };
+    m5: {
+      trend: string; support: number; resistance: number;
+      emaCrossover?: string; isLateral?: boolean;
+      rsi?: number;
+    };
+    m15?: { trend: string };
+    alignment: string;
+  };
+  sentiment: { fearGreedIndex: number; signal: string };
+  onChain: { signal: string; fundingRate: number };
+}
+
+interface ComprehensiveAIEnvelope {
+  success?: boolean;
+  analysis?: ComprehensiveAIAnalysis;
+}
+
 interface AnalysisParams {
   currentPrice: number;
   highPrice: number;
@@ -36,34 +71,7 @@ interface AnalysisParams {
   symbol?: string;
   btcPriceChange?: number;
   previousPrice?: number;
-  comprehensiveAI?: {
-    compositeScore: number;
-    scalpingConfig: {
-      action: 'buy' | 'sell' | 'wait';
-      confidence: number;
-      support5m: number;
-      resistance5m: number;
-    };
-    technical: {
-      m1: { 
-        signal: string; rsi: number; score: number;
-        emaCrossover?: string; volumeAboveAvg?: boolean; volumeRatio?: number;
-        isLateral?: boolean; priceAboveVwap?: boolean; priceBelowVwap?: boolean;
-        ema?: { ema9: number; ema21: number; ema50: number };
-        vwap?: number;
-        macd?: { histogram: number };
-      };
-      m5: { 
-        trend: string; support: number; resistance: number;
-        emaCrossover?: string; isLateral?: boolean;
-        rsi?: number;
-      };
-      m15?: { trend: string };
-      alignment: string;
-    };
-    sentiment: { fearGreedIndex: number; signal: string };
-    onChain: { signal: string; fundingRate: number };
-  };
+  comprehensiveAI?: ComprehensiveAIAnalysis;
 }
 
 // Cache para BTC data
@@ -74,9 +82,9 @@ const btcCache = {
 
 export const useSignalAnalysis = () => {
   const lastAIFetch = useRef<Map<string, number>>(new Map());
-  const aiCache = useRef<Map<string, any>>(new Map());
+  const aiCache = useRef<Map<string, ComprehensiveAIAnalysis>>(new Map());
 
-  const fetchComprehensiveAI = useCallback(async (symbol: string): Promise<any | null> => {
+  const fetchComprehensiveAI = useCallback(async (symbol: string): Promise<ComprehensiveAIAnalysis | null> => {
     const now = Date.now();
     const lastFetch = lastAIFetch.current.get(symbol) || 0;
     
@@ -88,11 +96,12 @@ export const useSignalAnalysis = () => {
       const { data, error } = await supabase.functions.invoke('ai-comprehensive-analysis', {
         body: { symbol },
       });
+      const payload = data as ComprehensiveAIEnvelope | null | undefined;
       
-      if (!error && data?.success && data?.analysis) {
+      if (!error && payload?.success && payload.analysis) {
         lastAIFetch.current.set(symbol, now);
-        aiCache.current.set(symbol, data.analysis);
-        return data.analysis;
+        aiCache.current.set(symbol, payload.analysis);
+        return payload.analysis;
       }
     } catch (e) {
       console.log(`⚠️ AI fetch failed for ${symbol}`);
@@ -420,7 +429,7 @@ export const useSignalAnalysis = () => {
       skipReason,
       signalQuality,
       momentumScore,
-      m1Signal: m1?.signal as any,
+      m1Signal: m1?.signal as SignalAnalysisResult['m1Signal'],
       m5Support,
       m5Resistance,
       compositeScore,

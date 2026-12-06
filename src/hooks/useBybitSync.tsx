@@ -34,6 +34,24 @@ const syncCache: Record<'real' | 'testnet', SyncCache> = {
 const CACHE_TTL = 5000;
 const VOLATILE_CACHE_TTL = 30000;
 
+type SyncMode = 'real' | 'testnet';
+type PendingRequestName = 'balance' | 'positions' | 'volatile';
+
+const reqKey = (mode: SyncMode, name: PendingRequestName) => `${mode}:${name}`;
+
+interface BybitPositionResponse {
+  size?: string | number;
+}
+
+interface BybitTickerResponse {
+  symbol?: string;
+  price24hPcnt?: string | number;
+  turnover24h?: string | number;
+  fundingRate?: string | number;
+  lastPrice?: string | number;
+  prevPrice1h?: string | number;
+}
+
 // Stablecoins e tokens problemáticos para excluir
 const EXCLUDED_ASSETS = [
   'USDCUSDT', 'DAIUSDT', 'BUSDUSDT', 'TUSDUSDT', 'USDPUSDT', 'FDUSDUSDT',
@@ -50,9 +68,8 @@ export function useBybitSync(isTestnet: boolean) {
   const [scoredAssets, setScoredAssets] = useState<AssetScore[]>([]);
 
   const pendingRequests = useRef<Set<string>>(new Set());
-  const modeKey: 'real' | 'testnet' = isTestnet ? 'testnet' : 'real';
+  const modeKey: SyncMode = isTestnet ? 'testnet' : 'real';
   const cache = syncCache[modeKey];
-  const reqKey = (name: 'balance' | 'positions' | 'volatile') => `${modeKey}:${name}`;
 
   const syncBybitBalance = useCallback(async (): Promise<number> => {
     if (cache.balance && Date.now() - cache.balance.timestamp < CACHE_TTL) {
@@ -61,11 +78,11 @@ export function useBybitSync(isTestnet: boolean) {
       return cache.balance.available ?? cache.balance.data;
     }
 
-    if (pendingRequests.current.has(reqKey('balance'))) {
+    if (pendingRequests.current.has(reqKey(modeKey, 'balance'))) {
       return availableBalance || currentBalance;
     }
 
-    pendingRequests.current.add(reqKey('balance'));
+    pendingRequests.current.add(reqKey(modeKey, 'balance'));
 
     try {
       const data = await invokeBybit('get_balance', { accountType: 'UNIFIED' }, { isTestnet });
@@ -109,7 +126,7 @@ export function useBybitSync(isTestnet: boolean) {
       console.error('❌ Erro sync saldo:', error);
       return availableBalance;
     } finally {
-      pendingRequests.current.delete(reqKey('balance'));
+      pendingRequests.current.delete(reqKey(modeKey, 'balance'));
     }
   }, [isTestnet, modeKey, cache, availableBalance, currentBalance]);
 
@@ -119,11 +136,11 @@ export function useBybitSync(isTestnet: boolean) {
       return cache.positions.data;
     }
 
-    if (pendingRequests.current.has(reqKey('positions'))) {
+    if (pendingRequests.current.has(reqKey(modeKey, 'positions'))) {
       return openPositionsCount;
     }
 
-    pendingRequests.current.add(reqKey('positions'));
+    pendingRequests.current.add(reqKey(modeKey, 'positions'));
 
     try {
       const data = await invokeBybit('get_positions', { category: 'linear', settleCoin: 'USDT' }, { isTestnet });
@@ -134,7 +151,7 @@ export function useBybitSync(isTestnet: boolean) {
       }
 
       const positions = Array.isArray(data.data) ? data.data : (data.data?.list || []);
-      const activePositions = positions.filter((p: any) => parseFloat(p.size || '0') > 0);
+      const activePositions = positions.filter((p: BybitPositionResponse) => parseFloat(String(p.size || '0')) > 0);
       const count = activePositions.length;
 
       cache.positions = { data: count, timestamp: Date.now() };
@@ -146,7 +163,7 @@ export function useBybitSync(isTestnet: boolean) {
       console.error('Erro ao sincronizar posições:', error);
       return openPositionsCount;
     } finally {
-      pendingRequests.current.delete(reqKey('positions'));
+      pendingRequests.current.delete(reqKey(modeKey, 'positions'));
     }
   }, [isTestnet, modeKey, cache, openPositionsCount]);
 
@@ -157,11 +174,11 @@ export function useBybitSync(isTestnet: boolean) {
       return cache.volatileAssets.data;
     }
 
-    if (pendingRequests.current.has(reqKey('volatile'))) {
+    if (pendingRequests.current.has(reqKey(modeKey, 'volatile'))) {
       return top10VolatileAssets;
     }
 
-    pendingRequests.current.add(reqKey('volatile'));
+    pendingRequests.current.add(reqKey(modeKey, 'volatile'));
 
     try {
       const data = await invokeBybit('get_tickers', { category: 'linear' }, { isTestnet });
@@ -180,21 +197,21 @@ export function useBybitSync(isTestnet: boolean) {
 
       // Algoritmo de scoring avançado
       const scoredList: AssetScore[] = tickers
-        .filter((t: any) => {
+        .filter((t: BybitTickerResponse) => {
           const symbol = t.symbol || '';
           // Apenas USDT perpétuos, excluir stablecoins e tokens problemáticos
           return symbol.endsWith('USDT') &&
             !EXCLUDED_ASSETS.includes(symbol) &&
             !symbol.includes('1000000');
         })
-        .map((t: any) => {
-          const symbol = t.symbol;
-          const volatility = Math.abs(parseFloat(t.price24hPcnt || '0')) * 100;
-          const volume24h = parseFloat(t.turnover24h || '0');
-          const fundingRate = parseFloat(t.fundingRate || '0') * 100;
-          const priceChange = parseFloat(t.price24hPcnt || '0') * 100;
-          const lastPrice = parseFloat(t.lastPrice || '0');
-          const prevPrice1h = parseFloat(t.prevPrice1h || lastPrice);
+        .map((t: BybitTickerResponse) => {
+          const symbol = t.symbol || '';
+          const volatility = Math.abs(parseFloat(String(t.price24hPcnt || '0'))) * 100;
+          const volume24h = parseFloat(String(t.turnover24h || '0'));
+          const fundingRate = parseFloat(String(t.fundingRate || '0')) * 100;
+          const priceChange = parseFloat(String(t.price24hPcnt || '0')) * 100;
+          const lastPrice = parseFloat(String(t.lastPrice || '0'));
+          const prevPrice1h = parseFloat(String(t.prevPrice1h || lastPrice));
 
           // Momentum 1h - movimento recente
           const momentum1h = lastPrice > 0 && prevPrice1h > 0
@@ -255,7 +272,7 @@ export function useBybitSync(isTestnet: boolean) {
       console.error('Erro ao buscar ativos voláteis:', error);
       return top10VolatileAssets;
     } finally {
-      pendingRequests.current.delete(reqKey('volatile'));
+      pendingRequests.current.delete(reqKey(modeKey, 'volatile'));
     }
   }, [isTestnet, modeKey, cache, top10VolatileAssets]);
 

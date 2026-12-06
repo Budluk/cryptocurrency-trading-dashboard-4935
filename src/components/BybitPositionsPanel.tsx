@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { TrendingUp, TrendingDown, RefreshCw, XCircle, ChevronDown, ChevronUp } from "lucide-react";
+import { Activity, TrendingUp, TrendingDown, RefreshCw, XCircle, ChevronDown, ChevronUp } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { useState, lazy, Suspense } from "react";
@@ -19,11 +19,42 @@ import {
 
 const MiniChart = lazy(() => import("./MiniChart"));
 
+interface BybitPosition {
+  symbol: string;
+  size: string;
+  side: string;
+  leverage: string;
+  entryPrice: string;
+  markPrice: string;
+  unrealisedPnl: string;
+  liqPrice: string;
+  positionValue: string;
+  avgPrice?: string;
+  stopLoss?: string;
+  takeProfit?: string;
+  [key: string]: unknown;
+}
+
+interface BybitBalance {
+  totalEquity?: string;
+  totalWalletBalance?: string;
+  totalAvailableBalance?: string;
+  [key: string]: unknown;
+}
+
+interface ConfirmCloseState {
+  symbol?: string;
+  side?: string;
+  all?: boolean;
+  size?: string;
+  unrealisedPnl?: string;
+}
+
 export const BybitPositionsPanel = () => {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [closingPosition, setClosingPosition] = useState<string | null>(null);
-  const [confirmClose, setConfirmClose] = useState<any>(null);
+  const [confirmClose, setConfirmClose] = useState<ConfirmCloseState | null>(null);
   const [expandedCharts, setExpandedCharts] = useState<Record<string, boolean>>({});
 
   const toggleChart = (symbol: string) => {
@@ -58,17 +89,17 @@ export const BybitPositionsPanel = () => {
 
       setBybitUnstable(false);
       const positions = Array.isArray(data.data) ? data.data : (data.data?.list || []);
-      return positions.filter((p: any) => parseFloat(p.size || 0) > 0);
+      return positions.filter((p: BybitPosition) => parseFloat(p.size || '0') > 0);
     },
     refetchInterval: 15000,
     staleTime: 12000,
     gcTime: 300000,
     refetchOnWindowFocus: false,
     refetchOnMount: false,
-    placeholderData: (prev: any) => prev, // keep previous data on error
-    retry: (failureCount, error: any) => {
+    placeholderData: (prev: BybitPosition[] | undefined) => prev, // keep previous data on error
+    retry: (failureCount, error: unknown) => {
       // Don't retry transient errors (already handled with cooldown)
-      if (error?.transient) return false;
+      if ((error as { transient?: boolean } | null)?.transient) return false;
       return failureCount < 2;
     },
   });
@@ -94,16 +125,16 @@ export const BybitPositionsPanel = () => {
       if (!data?.success) throw new Error(data?.error || 'Erro ao buscar saldo');
 
       setBybitUnstable(false);
-      const balanceData = data.data;
-      return balanceData?.list?.[0] || balanceData || null;
+      const payload = data.data as (BybitBalance & { list?: BybitBalance[] }) | null;
+      return payload?.list?.[0] || payload || null;
     },
     refetchInterval: 20000,
     staleTime: 15000,
     gcTime: 300000,
     refetchOnWindowFocus: false,
-    placeholderData: (prev: any) => prev,
-    retry: (failureCount, error: any) => {
-      if (error?.transient) return false;
+    placeholderData: (prev: BybitBalance | null | undefined) => prev,
+    retry: (failureCount, error: unknown) => {
+      if ((error as { transient?: boolean } | null)?.transient) return false;
       return failureCount < 2;
     },
   });
@@ -112,8 +143,8 @@ export const BybitPositionsPanel = () => {
   const totalWalletBalance = parseFloat(balanceData?.totalWalletBalance || '0');
   const totalAvailableBalance = parseFloat(balanceData?.totalAvailableBalance || '0');
 
-  const totalPnL = positions?.reduce((sum: number, p: any) => 
-    sum + parseFloat(p.unrealisedPnl || 0), 0) || 0;
+  const totalPnL = positions?.reduce((sum: number, p: BybitPosition) =>
+    sum + parseFloat(p.unrealisedPnl || '0'), 0) || 0;
 
   // 🔴 MUTATION PARA FECHAR POSIÇÃO
   const closePositionMutation = useMutation({
@@ -149,17 +180,17 @@ export const BybitPositionsPanel = () => {
       setClosingPosition(null);
       setConfirmClose(null);
     },
-    onError: (error: any, variables) => {
+    onError: (error: unknown, variables) => {
       toast({
         title: "❌ Erro ao Fechar Posição",
-        description: error.message || `Falha ao fechar ${variables.symbol}`,
+        description: error instanceof Error ? error.message : `Falha ao fechar ${variables.symbol}`,
         variant: "destructive"
       });
       setClosingPosition(null);
     }
   });
 
-  const handleClosePosition = (position: any) => {
+  const handleClosePosition = (position: BybitPosition) => {
     setConfirmClose(position);
   };
 
@@ -184,10 +215,10 @@ export const BybitPositionsPanel = () => {
           title: "✅ Todas as Posições Fechadas",
           description: `${positions?.length || 0} posições fechadas com sucesso`,
         });
-      } catch (error: any) {
+      } catch (error: unknown) {
         toast({
           title: "❌ Erro ao Fechar Posições",
-          description: error.message || 'Algumas posições podem não ter sido fechadas',
+          description: error instanceof Error ? error.message : 'Algumas posições podem não ter sido fechadas',
           variant: "destructive"
         });
       } finally {
@@ -207,77 +238,67 @@ export const BybitPositionsPanel = () => {
   };
 
   return (
-    <Card className="p-3 sm:p-4 md:p-6">
-      {/* Saldo Total Bybit - Mobile Optimized */}
-      <div className="mb-4 p-3 sm:p-4 bg-gradient-to-r from-primary/10 to-primary/5 rounded-lg border border-primary/20">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+    <section aria-label="Conta e posições Bybit" className="space-y-5">
+      {/* Único resumo de saldo/posições da Visão geral (P&L detalhado fica no DailyPnLSummary). */}
+      <div aria-label="Resumo da conta Bybit" className="rounded-lg border border-border bg-card/60 p-3 sm:p-4">
+        <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4 sm:gap-6">
           <div>
-            <p className="text-[10px] sm:text-xs text-muted-foreground uppercase tracking-wider">Saldo Total</p>
-            <p className="text-2xl sm:text-3xl font-bold text-primary">${totalEquity.toFixed(2)}</p>
+            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Saldo total · USDT</p>
+            <p className="mt-0.5 text-2xl font-semibold font-mono tabular-nums text-foreground">${totalEquity.toFixed(2)}</p>
           </div>
-          <div className="flex gap-4 sm:gap-6">
-            <div>
-              <p className="text-[10px] sm:text-xs text-muted-foreground">Carteira</p>
-              <p className="text-sm sm:text-base font-semibold">${totalWalletBalance.toFixed(2)}</p>
-            </div>
-            <div>
-              <p className="text-[10px] sm:text-xs text-muted-foreground">Disponível</p>
-              <p className="text-sm sm:text-base font-semibold text-green-500">${totalAvailableBalance.toFixed(2)}</p>
-            </div>
+          <div>
+            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Disponível</p>
+            <p className="mt-0.5 text-base font-semibold font-mono tabular-nums text-success">${totalAvailableBalance.toFixed(2)}</p>
+          </div>
+          <div>
+            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Carteira</p>
+            <p className="mt-0.5 text-base font-semibold font-mono tabular-nums text-foreground">${totalWalletBalance.toFixed(2)}</p>
+          </div>
+          <div>
+            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Posições abertas</p>
+            <p className="mt-0.5 text-base font-semibold tabular-nums text-foreground">{positions?.length || 0}</p>
           </div>
         </div>
       </div>
 
-      {/* Header Mobile Optimized */}
-      <div className="flex flex-col gap-3 mb-4 sm:mb-6">
+      {/* Cabeçalho da lista: sem contadores/P&L duplicados do resumo e do DailyPnLSummary. */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h3 className="text-lg sm:text-xl font-bold flex items-center gap-2">
-            <span className="w-2 h-2 bg-red-500 rounded-full animate-pulse" />
-            Posições Bybit
+          <h3 className="flex min-h-9 items-center gap-2 text-lg font-semibold sm:text-xl">
+            <Activity className="h-5 w-5 text-primary" aria-hidden="true" />
+            Posições abertas
           </h3>
           {bybitUnstable && (
-            <Badge variant="outline" className="text-[10px] px-2 py-0.5 border-yellow-500/50 text-yellow-500 mb-1">
+            <Badge variant="outline" className="mt-1 border-warning/50 bg-warning/10 text-warning">
               ⚠ Bybit instável — mostrando último dado
             </Badge>
           )}
-          <p className="text-xs sm:text-sm text-muted-foreground">
-            {positions?.length || 0} posições abertas
-          </p>
         </div>
-        
-        {/* Actions Row - Mobile Optimized */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Button 
-              size="sm" 
-              variant="outline" 
-              onClick={() => refetch()}
-              disabled={isLoading}
-              className="h-9 px-3 text-xs sm:text-sm"
-            >
-              <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
-            </Button>
-            {positions && positions.length > 0 && (
-              <Button
-                size="sm"
-                variant="destructive"
-                onClick={() => setConfirmClose({ all: true })}
-                disabled={closingPosition === 'ALL'}
-                className="h-9 px-3 text-xs sm:text-sm"
-              >
-                <XCircle className="h-4 w-4 sm:mr-1" />
-                <span className="hidden sm:inline">Fechar Todas</span>
-              </Button>
-            )}
-          </div>
-          
+
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            aria-label="Atualizar posições"
+            title="Atualizar posições"
+            onClick={() => refetch()}
+            disabled={isLoading}
+            className="min-h-10 px-3 text-xs sm:text-sm"
+          >
+            <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+          </Button>
           {positions && positions.length > 0 && (
-            <Badge 
-              variant={totalPnL >= 0 ? "default" : "destructive"} 
-              className="text-base sm:text-lg px-3 sm:px-4 py-1.5 sm:py-2 font-mono"
+            <Button
+              size="sm"
+              variant="destructive"
+              aria-label="Fechar todas as posições"
+              onClick={() => setConfirmClose({ all: true })}
+              disabled={closingPosition === 'ALL'}
+              className="min-h-10 px-3 text-xs sm:text-sm"
             >
-              {totalPnL >= 0 ? '+' : ''}${(totalPnL || 0).toFixed(2)}
-            </Badge>
+              <XCircle className="h-4 w-4 sm:mr-1" aria-hidden="true" />
+              <span className="hidden sm:inline">Fechar Todas</span>
+            </Button>
           )}
         </div>
       </div>
@@ -288,17 +309,17 @@ export const BybitPositionsPanel = () => {
           <p className="text-muted-foreground">Carregando posições da Bybit...</p>
         </div>
       ) : !positions || positions.length === 0 ? (
-        <div className="text-center py-12 bg-muted/20 rounded-lg border-2 border-dashed border-border">
+        <div className="text-center py-8 border-b border-border">
           <p className="text-lg font-semibold text-muted-foreground mb-2">
-            Nenhuma posição aberta na Bybit
+            Nenhuma posição aberta
           </p>
           <p className="text-sm text-muted-foreground">
-            Todas as posições foram fechadas ou ainda não há operações
+            Sem operações em andamento
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-3">
-          {positions.map((position: any, idx: number) => {
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {positions.map((position: BybitPosition, idx: number) => {
             const pnl = parseFloat(position.unrealisedPnl || '0') || 0;
             const positionValue = parseFloat(position.positionValue || '1') || 1;
             const pnlPercentage = (pnl / positionValue) * 100;
@@ -306,11 +327,11 @@ export const BybitPositionsPanel = () => {
             return (
               <div 
                 key={`${position.symbol}-${idx}`}
-                className={`p-3 sm:p-4 rounded-xl border-2 transition-all ${
+                className={`p-3 sm:p-4 rounded-lg border transition-all ${
                   pnl > 0 
-                    ? 'bg-green-500/5 border-green-500/30' 
+                    ? 'bg-success/5 border-success/30' 
                     : pnl < 0 
-                    ? 'bg-red-500/5 border-red-500/30' 
+                    ? 'bg-destructive/5 border-destructive/30' 
                     : 'bg-muted/30 border-border'
                 }`}
               >
@@ -318,12 +339,12 @@ export const BybitPositionsPanel = () => {
                 <div className="flex items-center justify-between mb-3">
                   <div className="flex items-center gap-2 sm:gap-3">
                     <div className={`p-2 rounded-lg ${
-                      position.side === 'Buy' ? 'bg-green-500/20' : 'bg-red-500/20'
+                      position.side === 'Buy' ? 'bg-success/20' : 'bg-destructive/20'
                     }`}>
                       {position.side === 'Buy' ? (
-                        <TrendingUp className="w-4 h-4 sm:w-5 sm:h-5 text-green-500" />
+                        <TrendingUp className="w-4 h-4 sm:w-5 sm:h-5 text-success" aria-hidden="true" />
                       ) : (
-                        <TrendingDown className="w-4 h-4 sm:w-5 sm:h-5 text-red-500" />
+                        <TrendingDown className="w-4 h-4 sm:w-5 sm:h-5 text-destructive" aria-hidden="true" />
                       )}
                     </div>
                     <div>
@@ -341,13 +362,15 @@ export const BybitPositionsPanel = () => {
                     <Button
                       variant="ghost"
                       size="sm"
+                      aria-label={expandedCharts[position.symbol] ? "Ocultar gráfico" : "Mostrar gráfico"}
+                      title={expandedCharts[position.symbol] ? "Ocultar gráfico" : "Mostrar gráfico"}
                       onClick={() => toggleChart(position.symbol)}
                       className="h-8 w-8 p-0"
                     >
                       {expandedCharts[position.symbol] ? (
-                        <ChevronUp className="h-4 w-4" />
+                        <ChevronUp className="h-4 w-4" aria-hidden="true" />
                       ) : (
-                        <ChevronDown className="h-4 w-4" />
+                        <ChevronDown className="h-4 w-4" aria-hidden="true" />
                       )}
                     </Button>
                     <Badge 
@@ -391,14 +414,14 @@ export const BybitPositionsPanel = () => {
                     <p className="font-bold text-xs sm:text-sm font-mono">${(parseFloat(position.markPrice) || 0).toFixed(2)}</p>
                   </div>
                   <div className="bg-background/50 rounded-lg p-2 sm:p-2.5">
-                    <p className="text-[10px] sm:text-xs text-red-400 uppercase">SL</p>
-                    <p className="font-bold text-xs sm:text-sm font-mono text-red-400">
+                    <p className="text-[10px] sm:text-xs text-destructive uppercase">SL</p>
+                    <p className="font-bold text-xs sm:text-sm font-mono text-destructive">
                       {position.stopLoss ? `$${(parseFloat(position.stopLoss) || 0).toFixed(2)}` : '-'}
                     </p>
                   </div>
                   <div className="bg-background/50 rounded-lg p-2 sm:p-2.5">
-                    <p className="text-[10px] sm:text-xs text-green-400 uppercase">TP</p>
-                    <p className="font-bold text-xs sm:text-sm font-mono text-green-400">
+                    <p className="text-[10px] sm:text-xs text-success uppercase">TP</p>
+                    <p className="font-bold text-xs sm:text-sm font-mono text-success">
                       {position.takeProfit ? `$${(parseFloat(position.takeProfit) || 0).toFixed(2)}` : '-'}
                     </p>
                   </div>
@@ -408,16 +431,16 @@ export const BybitPositionsPanel = () => {
                 <div className="flex items-center justify-between pt-2 border-t border-border/50">
                   <div className="flex items-center gap-2 sm:gap-4">
                     <div className={`text-lg sm:text-xl font-bold font-mono ${
-                      pnl > 0 ? 'text-green-500' : 
-                      pnl < 0 ? 'text-red-500' : 'text-muted-foreground'
+                      pnl > 0 ? 'text-success' : 
+                      pnl < 0 ? 'text-destructive' : 'text-muted-foreground'
                     }`}>
                       {pnl >= 0 ? '+' : ''}${(pnl || 0).toFixed(2)}
                     </div>
                     <Badge 
                       variant={pnl >= 0 ? 'secondary' : 'destructive'}
                       className={`text-xs font-mono ${
-                        pnl > 0 ? 'bg-green-500/20 text-green-500 border-green-500/30' : 
-                        pnl < 0 ? 'bg-red-500/20 text-red-500 border-red-500/30' : ''
+                        pnl > 0 ? 'bg-success/20 text-success border-success/30' : 
+                        pnl < 0 ? 'bg-destructive/20 text-destructive border-destructive/30' : ''
                       }`}
                     >
                       {pnlPercentage > 0 ? '+' : ''}{(pnlPercentage || 0).toFixed(2)}%
@@ -427,11 +450,12 @@ export const BybitPositionsPanel = () => {
                   <Button
                     variant="destructive"
                     size="sm"
+                    aria-label={`Fechar posição ${position.symbol}`}
                     onClick={() => handleClosePosition(position)}
                     disabled={closingPosition === position.symbol}
-                    className="h-9 px-4 text-xs sm:text-sm"
+                    className="min-h-10 px-4 text-xs sm:text-sm"
                   >
-                    <XCircle className="h-4 w-4 mr-1 sm:mr-2" />
+                    <XCircle className="h-4 w-4 mr-1 sm:mr-2" aria-hidden="true" />
                     {closingPosition === position.symbol ? '...' : 'Fechar'}
                   </Button>
                 </div>
@@ -456,13 +480,13 @@ export const BybitPositionsPanel = () => {
                     <p className="text-sm">Total de posições: <span className="font-bold">{positions?.length || 0}</span></p>
                     <p className="text-sm">
                       P&L Total: <span className={`font-bold ${
-                        totalPnL > 0 ? 'text-green-500' : 'text-red-500'
+                        totalPnL > 0 ? 'text-success' : 'text-destructive'
                       }`}>
                         ${(totalPnL || 0).toFixed(2)}
                       </span>
                     </p>
                   </div>
-                  <p className="text-xs text-red-500 font-semibold mt-2">
+                  <p className="text-xs text-destructive font-semibold mt-2">
                     ⚠️ ATENÇÃO: Esta ação fechará TODAS as posições ao preço de mercado e NÃO pode ser desfeita!
                   </p>
                 </>
@@ -476,7 +500,7 @@ export const BybitPositionsPanel = () => {
                       <p className="text-sm">Quantidade: <span className="font-bold">{confirmClose.size}</span></p>
                       <p className="text-sm">
                         P&L Atual: <span className={`font-bold ${
-                          parseFloat(confirmClose.unrealisedPnl) > 0 ? 'text-green-500' : 'text-red-500'
+                          parseFloat(confirmClose.unrealisedPnl ?? '0') > 0 ? 'text-success' : 'text-destructive'
                         }`}>
                           ${(parseFloat(confirmClose.unrealisedPnl) || 0).toFixed(2)}
                         </span>
@@ -492,12 +516,12 @@ export const BybitPositionsPanel = () => {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancelar</AlertDialogCancel>
-            <AlertDialogAction onClick={confirmClosePosition} className="bg-red-600 hover:bg-red-700">
+            <AlertDialogAction onClick={confirmClosePosition} className="bg-destructive hover:bg-destructive">
               {confirmClose?.all ? 'Fechar Todas Agora' : 'Confirmar Fechamento'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </Card>
+    </section>
   );
 };
