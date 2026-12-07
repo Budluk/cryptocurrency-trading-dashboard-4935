@@ -121,6 +121,7 @@
 - [x] Teste de componente do card cobre selos aprovado/reprovado, entrada estimada e ausência de `get_positions` na simulação (`TradeLiveChart.test.tsx`, 5 testes).
 - [x] E2E do modo demo estabilizado: a fronteira "depois do demo" passou a ser marcada após o estado demo assentar, eliminando a corrida com uma leitura `get_positions` em voo.
 - [x] Validação: `typecheck`, `lint:ci` com 0 avisos, 66 testes, build e E2E 6/6 verdes. Nenhuma ordem real executada.
+- [x] Timeout do E2E ajustado em 07/12/2026: o cenário demo cria conta anônima e faz várias idas ao Supabase, então ganhou limite próprio de 180 s (demais testes ficam com 90 s) e espera o saldo demo carregar em vez de `waitForTimeout`; commit `182ea10` com CI 8/8 verde.
 
 ## Diagnóstico da IA no chat
 - [x] Botão manual de diagnóstico no chat com provedor, fallback, tempo e tentativas (via `ai-market-analysis`/`research_ai_diagnostic`, sem gateway gerenciado e sem vazar segredos).
