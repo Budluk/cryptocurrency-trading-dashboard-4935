@@ -2,6 +2,7 @@ import { aiFetch, providerHealth } from '../_shared/aiRouter.ts';
 import { handleResearch } from '../_shared/researchAgent.ts';
 import { runAgentLoop, runAgentDaily } from '../_shared/agentLoop.ts';
 import { RISK } from '../_shared/autonomousRisk.ts';
+import { requireAdmin } from '../_shared/requireAdmin.ts';
 import { createClient } from "npm:@supabase/supabase-js@2.57.4";
 import { checkRateLimit, createRateLimitResponse, getClientIdentifier } from '../_shared/rateLimit.ts';
 
@@ -70,6 +71,8 @@ Deno.serve(async (req) => {
     // Loop autônomo do agente (chamado pelo agendador, ex.: GitHub Actions).
     // Não executa ordens: só observa, decide e grava auditoria.
     if (reqBody?.action === 'agent_loop' || reqBody?.action === 'agent_daily') {
+      const caller = await requireAdmin(req, corsHeaders);
+      if (!caller.ok) return caller.response;
       const loopUrl = Deno.env.get('SUPABASE_URL')!;
       const loopKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
       const loopDb = createClient(loopUrl, loopKey);
@@ -90,6 +93,12 @@ Deno.serve(async (req) => {
       });
     }
     const { timeframe = '1h', symbol = 'BTC/USD', analysis_type = 'comprehensive' } = reqBody;
+    if (typeof symbol !== 'string' || !/^[A-Z0-9]{2,20}(\/[A-Z0-9]{2,10})?$/.test(symbol)
+        || typeof timeframe !== 'string' || !/^[0-9]{1,3}[mhdwM]?$/.test(timeframe)) {
+      return new Response(JSON.stringify({ success: false, error: 'Símbolo ou período inválido.' }), {
+        status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
     
     console.log(`AI Analysis request: ${symbol} - ${timeframe} - ${analysis_type}`);
 

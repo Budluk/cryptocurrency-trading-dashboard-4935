@@ -1,4 +1,5 @@
 import { aiFetch } from '../_shared/aiRouter.ts';
+import { requireAdmin } from "../_shared/requireAdmin.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.57.4";
 import { checkRateLimit, createRateLimitResponse, getClientIdentifier } from '../_shared/rateLimit.ts';
 import { RISK } from '../_shared/autonomousRisk.ts';
@@ -98,6 +99,9 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
   }
+
+  const caller = await requireAdmin(req, corsHeaders);
+  if (!caller.ok) return caller.response;
 
   // Rate limiting: 60 req/min per client (higher for gateway since it's internal)
   const rateLimitResult = await checkRateLimit(getClientIdentifier(req), { maxRequests: 60, windowMs: 60_000 });

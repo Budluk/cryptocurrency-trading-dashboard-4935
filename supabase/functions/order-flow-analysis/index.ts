@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2.57.4";
+import { requireAdmin } from "../_shared/requireAdmin.ts";
 
 
 const corsHeaders = {
@@ -11,6 +12,9 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
   }
+
+  const caller = await requireAdmin(req, corsHeaders);
+  if (!caller.ok) return caller.response;
 
   const upgrade = req.headers.get('upgrade') || '';
   

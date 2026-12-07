@@ -9,6 +9,7 @@ const corsHeaders = {
 const BYBIT_API_KEY = Deno.env.get('BYBIT_API_KEY') || '';
 const BYBIT_API_SECRET = Deno.env.get('BYBIT_API_SECRET') || '';
 import { handleTradingChat } from "../_shared/tradingChat.ts";
+import { requireAdmin } from "../_shared/requireAdmin.ts";
 import { RISK, BUDGET, checkRiskBudget, riskStatusSnapshot, type RiskBudgetLimits, type RiskBudgetState } from "../_shared/autonomousRisk.ts";
 import { handleExchangeAction } from "../_shared/exchangeGateway.ts";
 // Correção de SL/TP com lado invertido: usa o teto central de 0,5%, não 2%.
@@ -55,27 +56,17 @@ Deno.serve(async (req) => {
   }
   if (typeof peek?.action === 'string' && peek.action.startsWith('chat_')) return handleTradingChat(req, (a, p) => runAction(a, p ?? {}));
 
-  try {
-    const authHeader = req.headers.get('Authorization');
-    const supabaseClient = createClient(
-      Deno.env.get('SUPABASE_URL')!,
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
-    );
+  const caller = await requireAdmin(req, corsHeaders);
+  if (!caller.ok) return caller.response;
 
-    let userId: string | null = null;
-    let jwtUserId: string | null = null;
-    if (authHeader?.startsWith('Bearer ')) {
-      const { data: userData } = await supabaseClient.auth.getUser(authHeader.replace('Bearer ', ''));
-      jwtUserId = userData?.user?.id || null;
-      userId = jwtUserId;
-    }
+  try {
+    const jwtUserId: string | null = caller.userId;
+    const userId: string | null = jwtUserId;
 
     console.log(`Bybit MAINNET request - user: ${userId || 'anonymous'}`);
 
     const body = await req.json();
-    const { action, params: nestedParams, userId: bodyUserId, ...restParams } = body;
-    
-    if (!userId && bodyUserId) userId = bodyUserId;
+    const { action, params: nestedParams, userId: _ignoredBodyUserId, ...restParams } = body;
     const params = nestedParams || restParams;
     
     console.log(`Bybit MAINNET - Action: ${action} - User: ${userId || 'anonymous'}`);
