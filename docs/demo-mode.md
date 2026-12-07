@@ -113,3 +113,17 @@ para testar o demo.
   **Pesquisa** continua restrita a administradores.
 - O teste usa 64 tokens porque modelos de raciocínio podem gastar os primeiros
   tokens antes de devolver conteúdo.
+
+## Simulação B3 antes da operação
+
+- Cada cartão de pré-entrada (mini índice e mini dólar) mostra o sinal e o botão
+  **Simular entrada**, habilitado apenas com pregão aberto, contrato vigente,
+  sinal com menos de 5 minutos e confiança de 80% ou mais.
+- O diálogo de confirmação exibe entrada, contratos, stop e alvo em pontos e
+  reais, risco, R:R e horário do sinal. Nada é registrado antes de **Confirmar
+  simulação**.
+- A simulação fica só neste navegador (`localStorage`, até 20 registros), não
+  envia ordem, não altera `b3_signals` nem o saldo demo em USDT. **Encerrar
+  simulação** remove o registro sem inventar PnL sem cotação ao vivo.
+- Sinal antigo, de contrato anterior, fora do pregão ou com atualização
+  indisponível mantém o botão desabilitado com o motivo exibido.

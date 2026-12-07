@@ -2,11 +2,21 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { supabase } from '@/integrations/supabase/client';
-import { B3_ASSETS, B3Asset, activeContract, isB3SessionOpen, pointsAndValue, latestB3PreEntry } from '@/lib/b3Contracts';
-import { ArrowUpRight, ArrowDownRight, RefreshCw, FlaskConical, Wallet } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from '@/components/ui/dialog';
+import { useToast } from '@/hooks/use-toast';
+import { supabase } from '@/integrations/supabase/client';
+import {
+  B3_ASSETS, B3Asset, activeContract, isB3SessionOpen, pointsAndValue, latestB3PreEntry,
+} from '@/lib/b3Contracts';
+import {
+  addB3Simulation, b3SimulationGate, newSimulationId, readB3Simulations,
+  removeB3Simulation, type B3PaperSimulation, type B3SimulationPreview,
+} from '@/lib/b3Paper';
 import { signalFreshness } from '@/lib/dataFreshness';
+import { ArrowUpRight, ArrowDownRight, RefreshCw, FlaskConical, Wallet, PlayCircle, X } from 'lucide-react';
 
 type Row = { symbol: string; side: string; price: number; confidence: number; stop_loss: number | null; take_profit: number | null; created_at: string; executed: boolean };
 
@@ -14,7 +24,11 @@ const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', curren
 const time = (s: string) => new Date(s).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
 export const B3Panel = () => {
+  const { toast } = useToast();
   const [now, setNow] = useState(() => Date.now());
+  // Simulações B3 ficam só neste navegador, separadas do ledger demo em USDT.
+  const [simulations, setSimulations] = useState<B3PaperSimulation[]>(() => readB3Simulations());
+  const [pending, setPending] = useState<{ asset: B3Asset; preview: B3SimulationPreview } | null>(null);
   // Modo da conta B3 salvo no navegador; a B3 só gera sinais, nunca envia ordens.
   const [b3Demo, setB3Demo] = useState(() => localStorage.getItem('b3_account_mode') !== 'real');
   const changeB3Demo = (demo: boolean) => {
@@ -39,12 +53,45 @@ export const B3Panel = () => {
     retry: false,
   });
 
+  const confirmSimulation = () => {
+    const selected = pending;
+    if (!selected) return;
+    const { preview } = selected;
+    const simulation: B3PaperSimulation = {
+      id: newSimulationId(),
+      asset: selected.asset,
+      symbol: preview.symbol,
+      side: preview.side,
+      entryPrice: preview.entryPrice,
+      stopLoss: preview.stopLoss,
+      takeProfit: preview.takeProfit,
+      confidence: preview.confidence,
+      contracts: preview.contracts,
+      openedAt: new Date().toISOString(),
+      signalAt: preview.signalAt,
+    };
+    setSimulations(addB3Simulation(simulation));
+    setPending(null);
+    toast({
+      title: 'Simulação registrada',
+      description: `${preview.symbol} ${preview.side === 'BUY' ? 'compra' : 'venda'} a ${preview.entryPrice.toLocaleString('pt-BR')} · paper, sem ordem real.`,
+    });
+  };
+
+  const endSimulation = (id: string) => {
+    setSimulations(removeB3Simulation(id));
+    toast({ title: 'Simulação encerrada', description: 'Registro local removido. Nenhuma ordem foi enviada.' });
+  };
+
   const card = (asset: B3Asset) => {
     const info = B3_ASSETS[asset];
     const last = latestB3PreEntry(data, asset, new Date(now));
     const freshness = last ? signalFreshness(last.created_at, now) : null;
     const sl = last?.stop_loss != null ? pointsAndValue(asset, last.price, last.stop_loss) : null;
     const tp = last?.take_profit != null ? pointsAndValue(asset, last.price, last.take_profit) : null;
+    const gate = b3SimulationGate(asset, last, new Date(now), { unavailable: Boolean(error) });
+    const gateReason = 'reason' in gate ? gate.reason : null;
+    const openSimulation = [...simulations].reverse().find((simulation) => simulation.asset === asset);
     return (
       <div key={asset} aria-label={`Sinal pré-entrada ${info.name}`} className="rounded-lg border border-border p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
@@ -75,6 +122,38 @@ export const B3Panel = () => {
             <dt className="text-muted-foreground">Recebido</dt><dd className="text-right">{time(last.created_at)}</dd>
           </dl>
         ) : null}
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          className="w-full"
+          disabled={!gate.allowed}
+          onClick={() => { if (gate.allowed) setPending({ asset, preview: gate.preview }); }}
+          aria-label={`Simular entrada ${info.name}`}
+        >
+          <PlayCircle aria-hidden="true" className="mr-2 h-4 w-4" />Simular entrada
+        </Button>
+        {gateReason ? <p className="text-xs text-muted-foreground">{gateReason}</p> : null}
+        {openSimulation && (
+          <div className="space-y-1 rounded-md border border-primary/30 bg-primary/5 p-2 text-xs" aria-label={`Simulação aberta ${info.name}`}>
+            <p className="font-medium">
+              Simulação aberta · {openSimulation.side === 'BUY' ? 'Compra' : 'Venda'} · {openSimulation.contracts} contrato
+            </p>
+            <p className="text-muted-foreground">
+              Entrada {openSimulation.entryPrice.toLocaleString('pt-BR')} · {time(openSimulation.openedAt)} · paper
+            </p>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2"
+              onClick={() => endSimulation(openSimulation.id)}
+              aria-label={`Encerrar simulação ${info.name}`}
+            >
+              <X aria-hidden="true" className="mr-1 h-3 w-3" />Encerrar simulação
+            </Button>
+          </div>
+        )}
         <p className="text-xs text-muted-foreground">1 ponto = {brl(info.pointValue)} por contrato</p>
       </div>
     );
@@ -104,6 +183,7 @@ export const B3Panel = () => {
           <Button variant="ghost" size="sm" disabled={isFetching} onClick={() => void refetch()}><RefreshCw aria-hidden="true" className={`mr-2 h-4 w-4 ${isFetching ? 'animate-spin' : ''}`} />Atualizar sinais</Button>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">{card('WIN')}{card('WDO')}</div>
+        <p className="text-xs text-muted-foreground">“Simular entrada” abre a confirmação com entrada, stop, alvo e risco. A simulação fica só neste navegador e não envia ordem à corretora.</p>
         {isLoading && <p className="text-sm text-muted-foreground">Carregando sinais…</p>}
         {error && <p role="alert" className="text-sm text-warning">Não foi possível atualizar os sinais. Confira sua conexão e o acesso de administrador; dados anteriores podem estar desatualizados.</p>}
         {data.length > 0 && (
@@ -134,6 +214,41 @@ export const B3Panel = () => {
           </div>
         </details>
       </CardContent>
+
+      <Dialog open={Boolean(pending)} onOpenChange={(isOpen) => { if (!isOpen) setPending(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              Confirmar simulação{pending ? ` — ${B3_ASSETS[pending.asset].name}` : ''}
+            </DialogTitle>
+            <DialogDescription>Revise o sinal pré-entrada antes de abrir a entrada paper.</DialogDescription>
+          </DialogHeader>
+          {pending && (
+            <div className="space-y-3 text-sm">
+              <p className={`flex items-center gap-2 text-xl font-semibold ${pending.preview.side === 'BUY' ? 'text-success' : 'text-destructive'}`}>
+                {pending.preview.side === 'BUY' ? <ArrowUpRight aria-hidden="true" className="h-6 w-6 shrink-0" /> : <ArrowDownRight aria-hidden="true" className="h-6 w-6 shrink-0" />}
+                {pending.preview.side === 'BUY' ? 'Compra' : 'Venda'} · {pending.preview.symbol}
+              </p>
+              <dl className="grid grid-cols-2 gap-2 tabular-nums">
+                <dt className="text-muted-foreground">Entrada</dt><dd className="text-right">{pending.preview.entryPrice.toLocaleString('pt-BR')}</dd>
+                <dt className="text-muted-foreground">Contratos</dt><dd className="text-right">{pending.preview.contracts}</dd>
+                <dt className="text-muted-foreground">Stop</dt><dd className="text-right">{pending.preview.stop ? `${pending.preview.stop.points.toLocaleString('pt-BR')} pts · ${brl(pending.preview.riskBrl ?? 0)}` : '—'}</dd>
+                <dt className="text-muted-foreground">Alvo</dt><dd className="text-right">{pending.preview.target ? `${pending.preview.target.points.toLocaleString('pt-BR')} pts · ${brl(pending.preview.rewardBrl ?? 0)}` : '—'}</dd>
+                <dt className="text-muted-foreground">Risco : retorno</dt><dd className="text-right">{pending.preview.rr ? `1 : ${pending.preview.rr.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}` : '—'}</dd>
+                <dt className="text-muted-foreground">Confiança</dt><dd className="text-right">{pending.preview.confidence}%</dd>
+                <dt className="text-muted-foreground">Sinal recebido</dt><dd className="text-right">{time(pending.preview.signalAt)}</dd>
+              </dl>
+              <p className="rounded-md border border-warning/30 bg-warning/10 p-2 text-xs text-warning">
+                Nenhuma ordem é enviada à corretora. A simulação fica apenas neste navegador e não altera o saldo demo em USDT.
+              </p>
+            </div>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setPending(null)}>Cancelar</Button>
+            <Button type="button" onClick={confirmSimulation}>Confirmar simulação</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 };

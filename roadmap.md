@@ -104,6 +104,11 @@
 - [x] `Daily Smoke` #7 verde (`46209107668`): webhook B3 assinado `ignored`, `place_order` em `dry_run` e 0 erros de aplicação.
 - [x] Release `v1.0.7` permanece Latest em `bd77202`; CI #49 verde e nenhuma ordem real executada.
 
+## Sinal antes da operação na B3 (07/12/2026)
+- [x] Cartões de mini índice e mini dólar mostram o sinal pré-entrada e um botão **Simular entrada** que só abre a posição paper depois da confirmação com entrada, stop, alvo, risco e R:R.
+- [x] A simulação é local (por navegador), separada do ledger demo em USDT; não envia ordem, não altera `b3_signals` e bloqueia sinal antigo, contrato vencido, pregão fechado ou atualização indisponível.
+- [x] Testes: regras puras de sinal/risco/storage em `src/lib/b3Paper.test.ts` (8) e E2E do fluxo de confirmação com relógio fixo em pregão, sem `place_order`.
+
 ## Conexão segura TradingView B3
 - [x] Scripts de relay com assinatura HMAC v1 adicionados em `relay/` (`cloudflare-worker.js`, `relay-b3.mjs` e README), sem segredo no código.
 - [x] `tradingview-webhook` com HMAC v1 (`X-B3-Timestamp` + `timestamp.corpo`) redeployada pela aba **Code** em 04/12/2026; requisição sem assinatura e com assinatura falsa retornam 401.

@@ -104,6 +104,94 @@ test("Visão geral mostra B3 + corretoras, as 9 venues e os contratos vigentes",
   await expect(page.getByText(/WDOZ26/).filter({ visible: true }).first()).toBeVisible();
 });
 
+test("B3 exibe o sinal e só simula WIN/WDO após confirmação, sem ordem real", async ({
+  page,
+}) => {
+  // Fixa o horário em um pregão com contratos vigentes (03/12/2026, 12:00 BRT).
+  // O shim mantém timers reais; só Date.now()/new Date() ficam parados.
+  const fixed = Date.parse("2026-12-03T15:00:00Z");
+  await page.addInitScript({
+    content: `(() => {
+      const fixed = ${fixed};
+      const RealDate = Date;
+      function FakeDate(...args) {
+        return args.length === 0 ? new RealDate(fixed) : new RealDate(...args);
+      }
+      FakeDate.now = () => fixed;
+      FakeDate.parse = RealDate.parse;
+      FakeDate.UTC = RealDate.UTC;
+      FakeDate.prototype = RealDate.prototype;
+      window.Date = FakeDate;
+    })();`,
+  });
+
+  const orders: Array<{ action?: string }> = [];
+  await page.route(BYBIT_TRADING_ROUTE, async (route) => {
+    let body: { action?: string } = {};
+    try {
+      body = route.request().postDataJSON() as { action?: string };
+    } catch {
+      // health check sem corpo
+    }
+    orders.push(body);
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ success: false, error: "stubbed by E2E" }),
+    });
+  });
+
+  const row = (symbol: string, side: string, price: number, stop: number, take: number, at: string) => ({
+    symbol, side, price, confidence: 85,
+    stop_loss: stop, take_profit: take, created_at: at, executed: false,
+  });
+  await page.route("**/rest/v1/b3_signals*", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        row("WINZ26", "BUY", 130000, 129900, 130200, "2026-12-03T14:58:00Z"),
+        row("WDOF27", "SELL", 5400, 5405, 5390, "2026-12-03T14:57:00Z"),
+      ]),
+    }),
+  );
+
+  await page.goto("/");
+  await page.locator("summary").filter({ hasText: "Mini índice e mini dólar (B3)" }).click();
+
+  const win = page.getByLabel("Sinal pré-entrada Mini índice");
+  const wdo = page.getByLabel("Sinal pré-entrada Mini dólar");
+  await expect(win.getByText("Compra")).toBeVisible();
+  await expect(win.getByText("130.000")).toBeVisible();
+  await expect(wdo.getByText("Venda")).toBeVisible();
+  await expect(wdo.getByText("5.400")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Simular entrada Mini índice" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Simular entrada Mini dólar" })).toBeEnabled();
+
+  await page.getByRole("button", { name: "Simular entrada Mini índice" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: /Confirmar simulação/ })).toBeVisible();
+  await expect(dialog.getByText(/Compra · WINZ26/)).toBeVisible();
+  await expect(dialog.getByText("R$ 20,00")).toBeVisible();
+  await expect(dialog.getByText("1 : 2")).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("b3-paper-simulations"))).toBe(null);
+
+  await dialog.getByRole("button", { name: "Confirmar simulação" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(win.getByLabel("Simulação aberta Mini índice")).toBeVisible();
+  await expect(win.getByText(/Compra · 1 contrato/)).toBeVisible();
+
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("b3-paper-simulations") ?? "[]"));
+  expect(stored).toHaveLength(1);
+  expect(stored[0]).toMatchObject({ symbol: "WINZ26", side: "BUY", entryPrice: 130000, contracts: 1 });
+
+  // Recarregar mantém a simulação local e nenhuma ordem real foi enviada.
+  await page.reload();
+  await page.locator("summary").filter({ hasText: "Mini índice e mini dólar (B3)" }).click();
+  await expect(page.getByLabel("Simulação aberta Mini índice")).toBeVisible();
+  expect(orders.filter((body) => body.action === "place_order")).toEqual([]);
+});
+
 test("Simular ordem envia dry_run=true e nunca uma ordem real", async ({ page }) => {
   type BybitBody = { action?: string; params?: Record<string, unknown> };
   const sentBodies: BybitBody[] = [];
