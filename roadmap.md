@@ -7,6 +7,12 @@
 - [x] Painel B3 avisa sinal com mais de 5 min, pregão fechado e falha de atualização.
 - [x] Intermediário Cloudflare aceita apenas origens oficiais do TradingView e alertas B3 válidos (testado).
 
+## Publicação e deploy (06/12/2026)
+- [x] Alterações pendentes do Lovable publicadas pelo botão **Publicar** (ícones demo/conta real na B3 e cripto, avaliação demo com custos hipotéticos, avisos de sinal B3 e chat com fallback em 8 s).
+- [x] `ai-market-analysis` redeployada pela aba **Code** com `_shared/aiRouter.ts` (13.320 bytes) e `_shared/aiDiagnostic.ts` (1.430 bytes), conferidos por SHA-256 (normalizado) contra o commit `f7ef5c8`.
+- [x] App publicado validado: demo é o padrão, ícones alternam demo/real, `Rodar 1 ciclo` abriu 1 posição paper sem ordens reais, avaliação demo e avisos do painel B3 renderizam, sem erros de console.
+- [x] Diagnóstico real no app publicado: provedor `groq` (fallback), ~0,5 s, sem chaves, URLs ou corpo de resposta.
+
 ## Correção dos erros do preview
 - [x] Tipos das análises com envelope (`ComprehensiveAIEnvelope`) e falhas tratadas retornando cache/nulo; painel validado por typecheck, lint, Vitest e E2E sem ordens reais
 - [x] Painel B3 (mini índice e mini dólar) na Visão geral, com contrato vigente, pregão, stop/alvo em pontos e R$
