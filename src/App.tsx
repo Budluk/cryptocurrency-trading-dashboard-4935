@@ -8,6 +8,7 @@ import { PositionsProvider } from "@/contexts/PositionsContext";
 import { supabase } from "@/integrations/supabase/client";
 import Index from "./pages/Index";
 import Auth from "./pages/Auth";
+import ResetPassword from "./pages/ResetPassword";
 
 // Lazy load heavy components for code splitting
 const MultiAssetTrader = React.lazy(() => import("./components/MultiAssetTrader"));
@@ -66,6 +67,7 @@ const App = () => {
               {/* Public routes */}
               <Route element={<PublicRoute />}>
                 <Route path="/auth" element={<Auth />} />
+                <Route path="/reset-password" element={<ResetPassword />} />
               </Route>
               
               {/* Protected routes - JWT verified by edge functions */}
