@@ -59,20 +59,10 @@ export const useDemoTrading = (isDemoMode: boolean) => {
     setDemoPositions(next);
   }, []);
 
-  const persistAccount = useCallback(async (balance: number, pnl: number): Promise<boolean> => {
-    const account = demoAccountRef.current;
-    if (!account) return true; // Conta apenas local: não há ledger no banco.
-    const { error } = await supabase
-      .from('demo_accounts')
-      .update({ current_balance: balance, total_pnl: pnl })
-      .eq('id', account.id);
-
-    if (error) {
-      console.warn(`⚠️ [DEMO] Falha ao persistir conta: ${error.message}`);
-      return false;
-    }
-    return true;
-  }, []);
+  // Saldo, margem e PnL são calculados no servidor (funções demo_*); o
+  // navegador nunca grava o saldo diretamente.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const rpc = supabase.rpc as unknown as (fn: string, args?: Record<string, unknown>) => Promise<{ data: any; error: { message: string } | null }>;
 
   // Serializa aberturas/fechamentos: sem isso, duas operações simultâneas
   // calculam o saldo a partir do mesmo snapshot e corrompem o ledger.
@@ -172,7 +162,7 @@ export const useDemoTrading = (isDemoMode: boolean) => {
         stop_loss: p.stop_loss == null ? null : Number(p.stop_loss),
         take_profit: p.take_profit == null ? null : Number(p.take_profit),
         pnl: Number(p.pnl) || 0,
-        leverage: recallDemoLeverage(p.id, 10),
+        leverage: Number((p as { leverage?: number }).leverage) || recallDemoLeverage(p.id, 10),
         opened_at: p.opened_at,
       };
     });
@@ -215,57 +205,21 @@ export const useDemoTrading = (isDemoMode: boolean) => {
     );
     const margin = calculateDemoMargin(position.entry_price, position.quantity, position.leverage);
     const previous = { ...accountRef.current };
-    // O banco já credita `pnl` em demo_accounts quando o trade é inserido.
-    // Gravar o PnL aqui também dobraria o crédito no saldo.
-    const marginBalance = Math.max(previous.balance + margin, 0);
-    const balance = Math.max(marginBalance + pnl, 0);
-    const totalPnl = previous.pnl + pnl;
-    const userId = await getUserId();
-    const closedAt = new Date().toISOString();
+    let balance = Math.max(previous.balance + margin + pnl, 0);
+    let totalPnl = previous.pnl + pnl;
     const account = demoAccountRef.current;
 
-    // Persistimos primeiro: a UI só mostra a posição fechada depois que o
-    // ledger estiver consistente. Assim um reload imediato não reabre a posição.
     if (account) {
-      if (!await persistAccount(marginBalance, previous.pnl)) return { success: false, pnl };
-
-      // `select` é essencial: um update com zero linhas não retorna erro e
-      // deixaria a posição aberta no banco enquanto a UI a remove.
-      const { data: closed, error: closeError } = await supabase
-        .from('demo_positions')
-        .update({
-          status: 'closed',
-          close_reason: reason,
-          closed_at: closedAt,
-          current_price: exitPrice,
-          pnl,
-        })
-        .eq('id', position.id)
-        .eq('user_id', userId)
-        .select('id');
-
-      if (closeError || !closed?.length) {
-        console.warn(`⚠️ [DEMO] Falha ao fechar posição: ${closeError?.message ?? 'nenhuma linha atualizada'}`);
-        await persistAccount(previous.balance, previous.pnl);
-        return { success: false, pnl };
-      }
-
-      const { error: tradeError } = await supabase.from('demo_trades').insert({
-        user_id: userId,
-        demo_account_id: account.id,
-        symbol: position.symbol,
-        side: position.side,
-        entry_price: position.entry_price,
-        exit_price: exitPrice,
-        quantity: position.quantity,
-        pnl,
+      const { data, error } = await rpc('demo_close_position', {
+        p_id: position.id, p_exit_price: exitPrice, p_reason: reason,
       });
-
-      if (tradeError) {
-        console.warn(`⚠️ [DEMO] Falha ao registrar trade: ${tradeError.message}`);
-        await persistAccount(previous.balance, previous.pnl);
+      const row = Array.isArray(data) ? data[0] : data;
+      if (error || !row) {
+        console.warn(`⚠️ [DEMO] Falha ao fechar posição: ${error?.message ?? 'sem resposta'}`);
         return { success: false, pnl };
       }
+      balance = Number(row.balance) || 0;
+      totalPnl = Number(row.total_pnl) || 0;
     }
 
     accountRef.current = { balance, pnl: totalPnl };
@@ -276,7 +230,7 @@ export const useDemoTrading = (isDemoMode: boolean) => {
 
     console.log(`📊 [DEMO] ${position.symbol} fechada (${reason}) | PnL: $${pnl.toFixed(2)}`);
     return { success: true, pnl };
-  }), [persistAccount, setPositions, withLedgerLock]);
+  }), [rpc, setPositions, withLedgerLock]);
 
   const openDemoPosition = useCallback(async (params: {
     symbol: string;
@@ -317,36 +271,22 @@ export const useDemoTrading = (isDemoMode: boolean) => {
       opened_at: new Date().toISOString(),
     };
 
-    const previous = { ...accountRef.current };
-    const balance = Math.max(previous.balance - marginRequired, 0);
-    const userId = await getUserId();
-
-    // A ordem paper só aparece na UI depois que conta e posição estão gravadas.
-    if (!await persistAccount(balance, previous.pnl)) {
-      return { success: false, error: 'Falha ao persistir a conta demo' };
-    }
-    // O id gerado no cliente também é a chave da linha: sem ele, o fechamento
-    // usaria um id que não existe no banco e a posição ficaria aberta.
-    const { error } = await supabase.from('demo_positions').insert({
-      id: newPosition.id,
-      user_id: userId,
-      demo_account_id: account.id,
-      symbol: newPosition.symbol,
-      side: newPosition.side,
-      entry_price: newPosition.entry_price,
-      current_price: newPosition.current_price,
-      quantity: newPosition.quantity,
-      stop_loss: newPosition.stop_loss,
-      take_profit: newPosition.take_profit,
-      status: 'open',
-      pnl: 0,
+    const { data: newBalance, error } = await rpc('demo_open_position', {
+      p_id: newPosition.id,
+      p_symbol: newPosition.symbol,
+      p_side: newPosition.side,
+      p_entry_price: newPosition.entry_price,
+      p_quantity: newPosition.quantity,
+      p_leverage: newPosition.leverage,
+      p_stop_loss: newPosition.stop_loss ?? 0,
+      p_take_profit: newPosition.take_profit ?? 0,
     });
 
     if (error) {
       console.warn(`⚠️ [DEMO] Falha ao salvar posição: ${error.message}`);
-      await persistAccount(previous.balance, previous.pnl);
       return { success: false, error: 'Falha ao salvar a posição demo' };
     }
+    const balance = Number(newBalance) || 0;
 
     rememberDemoLeverage(newPosition.id, newPosition.leverage);
     accountRef.current = { balance, pnl: accountRef.current.pnl };
@@ -360,7 +300,7 @@ export const useDemoTrading = (isDemoMode: boolean) => {
       success: true,
       data: { orderId: newPosition.id, price: currentPrice, qty: newPosition.quantity },
     };
-  }), [fetchCurrentPrice, isDemoMode, persistAccount, setPositions, withLedgerLock]);
+  }), [fetchCurrentPrice, isDemoMode, rpc, setPositions, withLedgerLock]);
 
   const closeDemoPosition = useCallback(async (
     positionId: string,
@@ -433,29 +373,9 @@ export const useDemoTrading = (isDemoMode: boolean) => {
 
   const resetDemoAccount = useCallback(async () => {
     loadTokenRef.current += 1;
-    const userId = await getUserId();
-    const closedAt = new Date().toISOString();
-    const openPositions = positionsRef.current;
-
-    if (openPositions.length > 0) {
-      for (let i = 0; i < openPositions.length; i += 100) {
-        const batch = openPositions.slice(i, i + 100);
-        const { error } = await supabase
-          .from('demo_positions')
-          .update({ status: 'closed', close_reason: 'reset', closed_at: closedAt, pnl: 0 })
-          .eq('user_id', userId)
-          .in('id', batch.map((p) => p.id));
-        if (error) console.warn(`⚠️ [DEMO] Falha ao limpar posições: ${error.message}`);
-      }
-      openPositions.forEach((p) => forgetDemoLeverage(p.id));
-    }
-
-    const account = demoAccountRef.current;
-    if (account) {
-      const { error } = await supabase
-        .from('demo_accounts')
-        .update({ current_balance: DEMO_INITIAL_BALANCE, total_pnl: 0 })
-        .eq('id', account.id);
+    positionsRef.current.forEach((p) => forgetDemoLeverage(p.id));
+    if (demoAccountRef.current) {
+      const { error } = await rpc('demo_reset_account');
       if (error) console.warn(`⚠️ [DEMO] Falha ao resetar conta: ${error.message}`);
     }
 
@@ -464,7 +384,7 @@ export const useDemoTrading = (isDemoMode: boolean) => {
     setDemoPnL(0);
     setPositions([]);
     toast({ title: '🔄 Demo resetada', description: `Saldo restaurado para $${DEMO_INITIAL_BALANCE.toFixed(2)}` });
-  }, [setPositions, toast]);
+  }, [rpc, setPositions, toast]);
 
   return {
     demoBalance,

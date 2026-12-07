@@ -18,3 +18,5 @@
 - Demo evaluation reads only the signed-in user's closed paper trades and computes hypothetical costs separately from the ledger; operational demo cycles do not validate strategy profitability.
 - FreeLLMAPI URLs are normalized centrally for tunnel roots, /v1 and full completion endpoints; diagnostics use shorter provider timeouts without changing normal chat timeouts.
 - The public B3 Cloudflare relay validates the edge-provided TradingView source IP and a bounded B3-only payload before signing, and never returns upstream bodies; source filtering identifies the service, not the TradingView account.
+- Trading, ML and market-data edge functions gate callers with supabase/functions/_shared/requireAdmin.ts (signed-in admin or service-role key) and take identity only from the verified token, never from the body.
+- Demo balance, margin and PnL are settled only by the demo_open_position / demo_close_position / demo_reset_account database functions; the browser has no write access to demo balances or trades.
