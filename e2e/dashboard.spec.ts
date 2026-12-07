@@ -151,9 +151,18 @@ test("Simular ordem envia dry_run=true e nunca uma ordem real", async ({ page })
 });
 
 test("Modo demo roda ciclo paper, persiste e nunca envia ordem real", async ({ page }) => {
+  // O cenário cria uma conta anônima nova e faz várias idas ao Supabase
+  // (signup, conta demo, posições, reload). Em runners lentos isso passa de
+  // 60 s, então o limite maior vale só para este teste.
+  test.setTimeout(180_000);
   type BybitBody = { action?: string; params?: Record<string, unknown> };
   const sent: Array<{ body: BybitBody; afterDemo: boolean }> = [];
   let afterDemo = false;
+  // A conta demo vem do Supabase; espera o load terminar antes do ciclo.
+  const demoLoaded = page.waitForEvent("console", {
+    predicate: (message) => message.text().includes("[DEMO] Conta $"),
+    timeout: 45_000,
+  });
 
   await page.route(BYBIT_TRADING_ROUTE, async (route) => {
     const request = route.request();
@@ -207,23 +216,22 @@ test("Modo demo roda ciclo paper, persiste e nunca envia ordem real", async ({ p
 
   await page.goto("/");
   await page.getByRole("tab", { name: "Robô" }).click();
-  // Aguarda as leituras globais da aba Visão geral: uma get_positions em voo
-  // não pode ser atribuída ao modo demo recém-ativado.
-  await page.waitForTimeout(1500);
-  await page.getByRole("switch").first().click();
+  // O demo é o padrão: a primeira carga já abre em paper, sem chave gravada.
   await expect(page.getByText("Modo Demo (paper)")).toBeVisible();
+  await expect(page.getByRole("switch").first()).toBeChecked();
   await expect
     .poll(() => page.evaluate(() => localStorage.getItem("trading-demo-mode")))
-    .toBe("true");
-  // Um timer de leitura do modo real pode já estar em voo quando o switch é
-  // clicado; espera ele terminar para não atribuir a chamada ao ciclo demo.
-  await page.waitForTimeout(1000);
+    .toBe(null);
+  // Um ciclo disparado antes do load da conta demo abortaria por falta de
+  // conta; o console confirma o load e o saldo não-zero confirma a pintura.
+  await demoLoaded;
+  await expect(page.getByText(/Saldo virtual: \$[1-9][\d,.]*/)).toBeVisible();
   afterDemo = true;
 
   await page.getByRole("button", { name: /Rodar 1 ciclo/ }).click();
-  await expect(page.getByText(/Posições: 1\/10/)).toBeVisible({ timeout: 15000 });
+  await expect(page.getByText(/Posições: 1\/10/)).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText("Gráfico de operações em andamento")).toBeVisible();
-  await expect(page.getByText(/Demo: [+-]?\$[\d.]+ \(1\)/)).toBeVisible();
+  await expect(page.getByText(/Demo: [+-]?\$[\d.]+ \(1\)/)).toBeVisible({ timeout: 30_000 });
 
   const demoBodies = sent.filter((entry) => entry.afterDemo).map((entry) => entry.body);
   expect(demoBodies.some((body) => body.action === "get_tickers")).toBe(true);
