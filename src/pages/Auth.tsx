@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
@@ -11,6 +12,17 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 const Auth = () => {
   const { toast } = useToast();
+  const navigate = useNavigate();
+
+  // Já logado com conta real: vai direto para o painel.
+  useEffect(() => {
+    const go = (u: { is_anonymous?: boolean } | null | undefined) => {
+      if (u && !u.is_anonymous) navigate("/", { replace: true });
+    };
+    supabase.auth.getSession().then(({ data }) => go(data.session?.user));
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, session) => go(session?.user));
+    return () => sub.subscription.unsubscribe();
+  }, [navigate]);
 
   const [mode, setMode] = useState<"signin" | "signup" | "reset">("signin");
   const [email, setEmail] = useState("");
@@ -42,6 +54,7 @@ const Auth = () => {
           title: "Conectado",
           description: "Sessão iniciada com sucesso.",
         });
+        navigate("/", { replace: true });
       } else if (mode === "signup") {
         const { error } = await supabase.auth.signUp({
           email: email.trim(),
@@ -76,9 +89,14 @@ const Auth = () => {
         err !== null && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
           ? err.message
           : undefined;
+      const friendly =
+        message === "Invalid login credentials" ? "E-mail ou senha incorretos. Se esqueceu a senha, use \"Esqueci minha senha\"."
+        : message === "User already registered" ? "Este e-mail já tem conta. Use a aba Entrar com sua senha."
+        : message === "Email not confirmed" ? "Confirme seu e-mail pelo link enviado antes de entrar."
+        : message;
       toast({
         title: "Erro",
-        description: message ?? "Não foi possível processar.",
+        description: friendly ?? "Não foi possível processar.",
         variant: "destructive",
       });
     } finally {
