@@ -28,6 +28,7 @@ const Auth = () => {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const isValid = useMemo(() => {
     if (mode === "reset") {
@@ -38,8 +39,20 @@ const Auth = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isValid || isSubmitting) return;
+    if (isSubmitting) return;
 
+    // O botão fica sempre habilitado para não travar com preenchimento
+    // automático do navegador (que nem sempre dispara onChange).
+    if (!isValid) {
+      setFormError(
+        mode === "reset"
+          ? "Digite seu e-mail para receber o link."
+          : "Informe e-mail e senha (mínimo 6 caracteres).",
+      );
+      return;
+    }
+
+    setFormError(null);
     setIsSubmitting(true);
     try {
       if (mode === "signin") {
@@ -99,6 +112,7 @@ const Auth = () => {
         description: friendly ?? "Não foi possível processar.",
         variant: "destructive",
       });
+      setFormError(friendly ?? "Não foi possível processar.");
     } finally {
       setIsSubmitting(false);
     }
@@ -120,6 +134,12 @@ const Auth = () => {
           </CardHeader>
 
           <CardContent>
+            {formError ? (
+              <p role="alert" className="mb-4 text-sm text-destructive">
+                {formError}
+              </p>
+            ) : null}
+
             {mode === "reset" ? (
               <form onSubmit={handleSubmit} className="space-y-4">
                 <div className="space-y-2">
@@ -151,7 +171,10 @@ const Auth = () => {
             ) : (
               <Tabs
                 value={mode}
-                onValueChange={(v) => setMode(v as "signin" | "signup")}
+                onValueChange={(v) => {
+                  setMode(v as "signin" | "signup");
+                  setFormError(null);
+                }}
                 className="w-full"
               >
                 <TabsList className="grid w-full grid-cols-2">
@@ -187,7 +210,7 @@ const Auth = () => {
                       />
                     </div>
 
-                    <Button type="submit" className="w-full" disabled={!isValid || isSubmitting}>
+                    <Button type="submit" className="w-full" disabled={isSubmitting}>
                       {isSubmitting ? "Entrando..." : "Entrar"}
                     </Button>
 
@@ -230,7 +253,7 @@ const Auth = () => {
                       />
                     </div>
 
-                    <Button type="submit" className="w-full" disabled={!isValid || isSubmitting}>
+                    <Button type="submit" className="w-full" disabled={isSubmitting}>
                       {isSubmitting ? "Criando..." : "Criar conta"}
                     </Button>
                   </form>

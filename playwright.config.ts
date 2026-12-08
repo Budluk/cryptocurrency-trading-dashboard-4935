@@ -9,8 +9,9 @@ import { defineConfig, devices } from "@playwright/test";
  *
  * Para testar outro ambiente: PLAYWRIGHT_BASE_URL=https://meu-preview.example.com npm run test:e2e
  *
- * Nenhum teste faz login, usa segredos ou envia ordens reais: a única ação de
- * escrita é interceptada e respondida localmente com `dry_run: true`.
+ * Nenhum teste envia ordens reais: a única ação de escrita é interceptada e
+ * respondida localmente com `dry_run: true`. Os testes de UI usam uma sessão
+ * sintética (e2e/session.ts); o ciclo demo exige E2E_EMAIL/E2E_PASSWORD.
  */
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:4173";
 

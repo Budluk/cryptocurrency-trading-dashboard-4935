@@ -95,6 +95,10 @@ jobs:
       - name: Run Playwright
         env:
           PLAYWRIGHT_BASE_URL: http://127.0.0.1:4173
+          # Opcional: sem estes secrets o cenário de ciclo demo é ignorado;
+          # os demais testes usam uma sessão sintética local.
+          E2E_EMAIL: ${{ secrets.E2E_EMAIL }}
+          E2E_PASSWORD: ${{ secrets.E2E_PASSWORD }}
         run: npm run test:e2e
 
       - name: Upload Playwright report

@@ -1,5 +1,11 @@
 # Roadmap
 
+## Login e recuperação de senha (08/12/2026)
+- [x] Contas admin conferidas no Supabase (`budniaklucas90@gmail.com` e `lucasbudniak0013@gmail.com` existem e estão confirmadas); login real validado de ponta a ponta com conta de teste criada e removida em seguida.
+- [x] `SITE_URL` do Supabase estava em `http://localhost:3000` e o domínio publicado não estava na lista de redirecionamentos — o link de "Esqueci minha senha" caía no localhost. Corrigido para `https://cryptocurrency-trading-dashboard-4935.lovable.app` com produção, preview e localhost na lista.
+- [x] Formulário de acesso: botão sempre habilitado (não trava com preenchimento automático) e erro persistente no cartão, além do aviso rápido.
+- [x] E2E adaptado ao gate de login: sessão sintética para os testes de UI; ciclo demo só roda com `E2E_EMAIL`/`E2E_PASSWORD`.
+
 ## Confiabilidade e validação (05/12/2026)
 - [ ] Conectar e validar um alerta TradingView B3 real — autorização Cloudflare recusada; nenhuma publicação externa será feita sem autorização.
 - [x] FreeLLMAPI: endereço normalizado, teste com limite de 8 s e aviso no chat sem expor segredos; resposta real depende do seu computador e túnel ligados.

@@ -20,3 +20,5 @@
 - The public B3 Cloudflare relay validates the edge-provided TradingView source IP and a bounded B3-only payload before signing, and never returns upstream bodies; source filtering identifies the service, not the TradingView account.
 - Trading, ML and market-data edge functions gate callers with supabase/functions/_shared/requireAdmin.ts (signed-in admin or service-role key) and take identity only from the verified token, never from the body.
 - Demo balance, margin and PnL are settled only by the demo_open_position / demo_close_position / demo_reset_account database functions; the browser has no write access to demo balances or trades.
+- Auth e-mails (password recovery, confirmation, magic link) follow the project's SITE_URL and redirect allowlist; keep SITE_URL on the published app domain and the production/preview origins listed, or links fall back to localhost and password recovery breaks.
+- E2E UI tests seed a synthetic non-anonymous session (e2e/session.ts) because the dashboard requires login; the demo cycle test only runs with E2E_EMAIL/E2E_PASSWORD and never sends real orders.

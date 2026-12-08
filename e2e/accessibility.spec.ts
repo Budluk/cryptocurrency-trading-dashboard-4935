@@ -1,6 +1,8 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
+import { installFakeSession } from "./session";
+
 /**
  * Violações críticas/graves conhecidas, documentadas até que os componentes
  * possam ser corrigidos (esta camada E2E não edita componentes).
@@ -27,6 +29,7 @@ test("Visão geral não introduz violações críticas/graves de acessibilidade"
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
 
+  await installFakeSession(page);
   await page.goto("/");
   await expect(page.getByRole("tab", { name: "Visão geral" })).toHaveAttribute(
     "data-state",

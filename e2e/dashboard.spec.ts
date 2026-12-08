@@ -1,5 +1,7 @@
 import { expect, test, type ConsoleMessage, type Page } from "@playwright/test";
 
+import { installFakeSession, signInWithTestAccount } from "./session";
+
 const BYBIT_TRADING_ROUTE = "**/functions/v1/bybit-trading";
 
 /**
@@ -59,6 +61,7 @@ test.beforeEach(async ({ page }) => {
 
 test("carrega o dashboard sem erros de console não-TradingView", async ({ page }) => {
   const errors = collectConsoleErrors(page);
+  await installFakeSession(page);
 
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "AI Trading" })).toBeVisible();
@@ -75,6 +78,7 @@ test("carrega o dashboard sem erros de console não-TradingView", async ({ page 
 test("Visão geral mostra B3 + corretoras, as 9 venues e os contratos vigentes", async ({
   page,
 }) => {
+  await installFakeSession(page);
   await page.goto("/");
 
   await expect(page.getByRole("tab", { name: "Visão geral" })).toHaveAttribute(
@@ -107,6 +111,8 @@ test("Visão geral mostra B3 + corretoras, as 9 venues e os contratos vigentes",
 test("B3 exibe o sinal e só simula WIN/WDO após confirmação, sem ordem real", async ({
   page,
 }) => {
+  await installFakeSession(page);
+
   // Fixa o horário em um pregão com contratos vigentes (03/12/2026, 12:00 BRT).
   // O shim mantém timers reais; só Date.now()/new Date() ficam parados.
   const fixed = Date.parse("2026-12-03T15:00:00Z");
@@ -161,7 +167,9 @@ test("B3 exibe o sinal e só simula WIN/WDO após confirmação, sem ordem real"
 
   const win = page.getByLabel("Sinal pré-entrada Mini índice");
   const wdo = page.getByLabel("Sinal pré-entrada Mini dólar");
-  await expect(win.getByText("Compra")).toBeVisible();
+  // A carga inicial do painel (charts + consultas) pode passar de 5 s em
+  // runners lentos; espera explícita em vez de depender do timeout padrão.
+  await expect(win.getByText("Compra")).toBeVisible({ timeout: 20_000 });
   await expect(win.getByText("130.000")).toBeVisible();
   await expect(wdo.getByText("Venda")).toBeVisible();
   await expect(wdo.getByText("5.400")).toBeVisible();
@@ -193,6 +201,8 @@ test("B3 exibe o sinal e só simula WIN/WDO após confirmação, sem ordem real"
 });
 
 test("Simular ordem envia dry_run=true e nunca uma ordem real", async ({ page }) => {
+  await installFakeSession(page);
+
   type BybitBody = { action?: string; params?: Record<string, unknown> };
   const sentBodies: BybitBody[] = [];
 
@@ -239,9 +249,15 @@ test("Simular ordem envia dry_run=true e nunca uma ordem real", async ({ page })
 });
 
 test("Modo demo roda ciclo paper, persiste e nunca envia ordem real", async ({ page }) => {
-  // O cenário cria uma conta anônima nova e faz várias idas ao Supabase
-  // (signup, conta demo, posições, reload). Em runners lentos isso passa de
-  // 60 s, então o limite maior vale só para este teste.
+  // O modo demo agora é resolvido no servidor e exige sessão autenticada.
+  // Sem uma conta de teste admin no CI, o cenário fica fora (as funções de
+  // demo não são executadas anonimamente).
+  test.skip(
+    !process.env.E2E_EMAIL || !process.env.E2E_PASSWORD,
+    "Requer E2E_EMAIL/E2E_PASSWORD com uma conta admin de teste",
+  );
+  // O cenário faz várias idas ao Supabase (conta demo, posições, reload).
+  // Em runners lentos isso passa de 60 s, então o limite maior vale só aqui.
   test.setTimeout(180_000);
   type BybitBody = { action?: string; params?: Record<string, unknown> };
   const sent: Array<{ body: BybitBody; afterDemo: boolean }> = [];
@@ -302,6 +318,7 @@ test("Modo demo roda ciclo paper, persiste e nunca envia ordem real", async ({ p
     }),
   );
 
+  await signInWithTestAccount(page);
   await page.goto("/");
   await page.getByRole("tab", { name: "Robô" }).click();
   // O demo é o padrão: a primeira carga já abre em paper, sem chave gravada.
