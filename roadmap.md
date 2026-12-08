@@ -5,6 +5,7 @@
 - [x] `SITE_URL` do Supabase estava em `http://localhost:3000` e o domínio publicado não estava na lista de redirecionamentos — o link de "Esqueci minha senha" caía no localhost. Corrigido para `https://cryptocurrency-trading-dashboard-4935.lovable.app` com produção, preview e localhost na lista.
 - [x] Formulário de acesso: botão sempre habilitado (não trava com preenchimento automático) e erro persistente no cartão, além do aviso rápido.
 - [x] E2E adaptado ao gate de login: sessão sintética para os testes de UI; ciclo demo só roda com `E2E_EMAIL`/`E2E_PASSWORD`.
+- [x] Correção publicada pelo Lovable em 08/12/2026 e validada no domínio de produção: login mostra erro inline, botão de recuperação responde e o pedido de reset envia `redirect_to` para `/reset-password` no domínio publicado.
 
 ## Confiabilidade e validação (05/12/2026)
 - [ ] Conectar e validar um alerta TradingView B3 real — autorização Cloudflare recusada; nenhuma publicação externa será feita sem autorização.
