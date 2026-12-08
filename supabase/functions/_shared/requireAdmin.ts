@@ -1,6 +1,6 @@
 // Verifica quem chama uma função: só administradores logados (não anônimos)
 // ou chamadas internas com a chave de serviço. Nunca confia em userId do corpo.
-import { createClient } from 'npm:@supabase/supabase-js@2';
+import { createClient } from 'npm:@supabase/supabase-js@2.57.4';
 
 export type CallerResult =
   | { ok: true; userId: string | null; internal: boolean }

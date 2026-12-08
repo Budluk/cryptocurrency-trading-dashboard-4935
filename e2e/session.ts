@@ -71,6 +71,24 @@ export async function installFakeSession(page: Page): Promise<void> {
     return route.fulfill({ status: 200, contentType: "application/json", body });
   });
 
+  // A conta demo é lida com maybeSingle() e criada com insert().select().single();
+  // devolver null faria o app ler current_balance de null durante a carga.
+  await page.route("**/rest/v1/demo_accounts*", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        id: "00000000-0000-4000-8000-000000000002",
+        user_id: FAKE_USER_ID,
+        initial_balance: 10000,
+        current_balance: 10000,
+        total_pnl: 0,
+        created_at: now(),
+        updated_at: now(),
+      }),
+    }),
+  );
+
   await page.route("**/functions/v1/**", (route) =>
     route.fulfill({
       status: 200,
