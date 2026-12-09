@@ -12,7 +12,11 @@
 - [x] Oito funções redeployadas via CLI (`--use-api --yes`) com o `requireAdmin`: `bybit-trading`, `ai-market-analysis`, `ai-signal-gateway`, `ai-comprehensive-analysis`, `ml-adaptive-learning`, `ml-auto-corrector`, `order-flow-analysis` e `sentiment-analysis`.
 - [x] `ai-market-analysis` também exige administrador na análise de mercado (usa service role e provedores pagos); somente `ai_status` segue público e somente-leitura. `ml-auto-corrector` entrou no `config.toml` com `verify_jwt = true`.
 - [x] Sonda com a chave anônima em todas as oito funções passou a retornar **401**; a mesma chamada com o token de administrador retorna **200**. `ai_status` continua respondendo só provedor/fallback/latência.
+- [x] `ai-trading-intelligence` e `market-intelligence` (usadas por `useAITradingIntelligence`/`useMarketIntelligence`) também receberam `requireAdmin` e foram redeployadas; sonda anônima 401 e token admin 200 validados.
+- [x] `admin-password-reset` removida: estava com `verify_jwt = false`, aceitava `email` sem autenticação, não existe no repositório nem é chamada pelo frontend — era um reset de senha aberto para qualquer pessoa com a chave anônima.
+- [ ] Superfície legada: o projeto tem 99 funções, 67 com `verify_jwt = false`, muitas de versões antigas (Bybit/Binance/robô/e-mail). `send-password-reset-email` e `execute-trades` continuam abertas e sem uso no frontend; não foram removidas porque o projeto Supabase é compartilhado com outros apps. Revisar/desativar com o dono de cada app.
 - [ ] E-mail de recuperação ainda depende de SMTP próprio: o SMTP padrão do plano free não entrega de forma confiável (pedido de reset retorna 200, mas a mensagem não chega).
+- [x] FreeLLMAPI publicado por túnel rápido do Cloudflare e configurado em `FREELLMAPI_URL` + `FREELLMAPI_KEY`; diagnóstico do chat passou a retornar provedor `freellmapi` sem fallback. A URL é temporária: ao reiniciar o túnel ela muda (procedimento em `docs/freellmapi-tunnel.md`).
 
 ## Confiabilidade e validação (05/12/2026)
 - [ ] Conectar e validar um alerta TradingView B3 real — autorização Cloudflare recusada; nenhuma publicação externa será feita sem autorização.
@@ -98,7 +102,7 @@
 - [ ] Alertas de "senhas vazadas" — exigem plano Pro do Supabase
 
 ## Pendências externas/opcionais
-- [ ] FreeLLMAPI sem endereço público (Cloudflare Tunnel pendente); o roteador já usa Groq/OpenAI/Lovable
+- [x] FreeLLMAPI com endereço público por túnel rápido do Cloudflare (09/12/2026); a URL é temporária e o roteador volta ao Groq/OpenAI/Lovable se o túnel cair
 - [ ] Créditos na OpenAI/Lovable para reduzir a dependência do free tier do Groq
 - [x] `B3_WEBHOOK_SECRET` configurado no GitHub Actions e validado pelo `Daily Smoke` #7; o teste assinado passou a rodar em vez de ser pulado.
 - [ ] `ai_status` exige o JWT da própria função (`verify_jwt = true`); chamada pública não foi habilitada

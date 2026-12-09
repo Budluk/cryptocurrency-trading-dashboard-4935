@@ -1,4 +1,5 @@
 import { aiFetch } from '../_shared/aiRouter.ts';
+import { requireAdmin } from '../_shared/requireAdmin.ts';
 import { createClient } from "npm:@supabase/supabase-js@2.57.4";
 
 
@@ -21,7 +22,10 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const { action, symbol, userId, bybitTrades, sentiment, largeOrders } = await req.json();
+    const caller = await requireAdmin(req, corsHeaders);
+    if (!caller.ok) return caller.response;
+
+    const { action, symbol, bybitTrades, sentiment, largeOrders } = await req.json();
     
     const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
