@@ -18,6 +18,13 @@
 - [ ] E-mail de recuperação ainda depende de SMTP próprio: o SMTP padrão do plano free não entrega de forma confiável (pedido de reset retorna 200, mas a mensagem não chega).
 - [x] FreeLLMAPI publicado por túnel rápido do Cloudflare e configurado em `FREELLMAPI_URL` + `FREELLMAPI_KEY`; diagnóstico do chat passou a retornar provedor `freellmapi` sem fallback. A URL é temporária: ao reiniciar o túnel ela muda (procedimento em `docs/freellmapi-tunnel.md`).
 
+## Limpeza de duplicatas (09/12/2026 UTC)
+- [x] Removidas **79 Edge Functions legadas** que duplicavam as 12 do app (famílias antigas Bybit/Binance, robôs, sinais, ML, notificadores, proxy de dados e o webhook antigo). O projeto caiu de 99 para **20 funções**.
+- [x] Antes de apagar, o código de 72 funções foi baixado para `%USERPROFILE%\Documents\edge-functions-backup-20261209` (`.eszip`). As outras 7 não tinham código recuperável pela API (`Function store not found`), então nada foi perdido.
+- [x] Mantidas 12 do app + 8 de outros usos: `football-api`, `football-proxy`, `fetch-fixtures`, `fetch-odds`, `analyze-image`, `analyze-news`, `send-support-email`, `telegram-notifier`. Nenhuma delas é chamada pelo frontend deste repositório.
+- [x] Segredos duplicados/lixo removidos: `B3_WEBHOOK_SECRET j` e `day trader ia 2`. `B3_WEBHOOK_SECRET` e `TRADINGVIEW_WEBHOOK_SECRET` foram mantidos (usados pelo `tradingview-webhook`).
+- [x] Pós-limpeza: `exchange_list` (9 venues), diagnóstico `freellmapi` e login/todas as abas validados; sondas anônimas seguem em 401 e nenhuma ordem real foi executada.
+
 ## Confiabilidade e validação (05/12/2026)
 - [ ] Conectar e validar um alerta TradingView B3 real — autorização Cloudflare recusada; nenhuma publicação externa será feita sem autorização.
 - [x] FreeLLMAPI: endereço normalizado, teste com limite de 8 s e aviso no chat sem expor segredos; resposta real depende do seu computador e túnel ligados.
