@@ -21,6 +21,16 @@ a URL muda e o segredo precisa ser atualizado. Para uso contínuo, use um túnel
 
 ## Como religar o túnel rápido
 
+Forma rápida: rode
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/start-ai-stack.ps1
+```
+
+O script abre o FreeLLMAPI se necessário, sobe o `cloudflared` e imprime a URL pública.
+
+Passo a passo manual:
+
 1. Abra o `FreeLLMAPI.exe` e confirme que ele responde em `http://127.0.0.1:31415`.
 2. Rode o binário do `cloudflared`:
 
@@ -33,8 +43,8 @@ a URL muda e o segredo precisa ser atualizado. Para uso contínuo, use um túnel
    (sem `/v1`; o roteador normaliza).
 5. Rode o diagnóstico do chat no app e confira `provider: freellmapi`.
 
-O `cloudflared` usado fica em `%TEMP%\opencode\cloudflared.exe`. Ele pode ser movido para
-uma pasta fixa, por exemplo `%LOCALAPPDATA%\cloudflared\cloudflared.exe`.
+O `cloudflared` fica em `%LOCALAPPDATA%\cloudflared\cloudflared.exe` e os logs do túnel
+em `%LOCALAPPDATA%\cloudflared\tunnel.log`.
 
 ## Segurança
 
