@@ -92,6 +92,11 @@ Deno.serve(async (req) => {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
+    // Análise de mercado usa service role e provedores pagos: exige sessão
+    // autenticada de administrador (ou chamada interna com a service key).
+    const analyst = await requireAdmin(req, corsHeaders);
+    if (!analyst.ok) return analyst.response;
+
     const { timeframe = '1h', symbol = 'BTC/USD', analysis_type = 'comprehensive' } = reqBody;
     if (typeof symbol !== 'string' || !/^[A-Z0-9]{2,20}(\/[A-Z0-9]{2,10})?$/.test(symbol)
         || typeof timeframe !== 'string' || !/^[0-9]{1,3}[mhdwM]?$/.test(timeframe)) {

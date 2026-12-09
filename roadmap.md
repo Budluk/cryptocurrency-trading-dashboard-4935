@@ -7,6 +7,13 @@
 - [x] E2E adaptado ao gate de login: sessão sintética para os testes de UI; ciclo demo só roda com `E2E_EMAIL`/`E2E_PASSWORD`.
 - [x] Correção publicada pelo Lovable em 08/12/2026 e validada no domínio de produção: login mostra erro inline, botão de recuperação responde e o pedido de reset envia `redirect_to` para `/reset-password` no domínio publicado.
 
+## Endurecimento das Edge Functions (09/12/2026 UTC)
+- [x] Senha de `lucasbudniak@gmail.com` redefinida direto no SQL Editor (sem depender de e-mail) e papel `admin` concedido em `public.user_roles`; login validado no app publicado com todas as abas, incluindo **Pesquisa**, sem erros de console e sem chamadas de função com falha.
+- [x] Oito funções redeployadas via CLI (`--use-api --yes`) com o `requireAdmin`: `bybit-trading`, `ai-market-analysis`, `ai-signal-gateway`, `ai-comprehensive-analysis`, `ml-adaptive-learning`, `ml-auto-corrector`, `order-flow-analysis` e `sentiment-analysis`.
+- [x] `ai-market-analysis` também exige administrador na análise de mercado (usa service role e provedores pagos); somente `ai_status` segue público e somente-leitura. `ml-auto-corrector` entrou no `config.toml` com `verify_jwt = true`.
+- [x] Sonda com a chave anônima em todas as oito funções passou a retornar **401**; a mesma chamada com o token de administrador retorna **200**. `ai_status` continua respondendo só provedor/fallback/latência.
+- [ ] E-mail de recuperação ainda depende de SMTP próprio: o SMTP padrão do plano free não entrega de forma confiável (pedido de reset retorna 200, mas a mensagem não chega).
+
 ## Confiabilidade e validação (05/12/2026)
 - [ ] Conectar e validar um alerta TradingView B3 real — autorização Cloudflare recusada; nenhuma publicação externa será feita sem autorização.
 - [x] FreeLLMAPI: endereço normalizado, teste com limite de 8 s e aviso no chat sem expor segredos; resposta real depende do seu computador e túnel ligados.
