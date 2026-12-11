@@ -1,5 +1,12 @@
 # Roadmap
 
+## Status e verificacao (10/12/2026)
+- [x] App publicado validado: login admin, abas, painel B3 com `WINZ26`/`WDOF27`, botoes "Simular entrada" visiveis e desabilitados sem sinal, demo como padrao, zero erros de console e zero funcoes com falha.
+- [x] FreeLLMAPI religado por tunel rapido; diagnostico `provider=freellmapi`, `fallback=false`. A URL e temporaria (procedimento em `docs/freellmapi-tunnel.md`).
+- [ ] SMTP proprio: bloqueado por falta da credencial do provedor (Resend/SendGrid/Gmail).
+- [ ] B3 real via TradingView (Worker Cloudflare + tunel fixo): bloqueado porque a conta Cloudflare nao esta autenticada nesta sessao e nao ha dominio confirmado para tunel nomeado.
+- [x] Checklist de go-live documentado em `docs/go-live-checklist.md`; ligar dinheiro real continua decisao do usuario.
+
 ## Login e recuperação de senha (08/12/2026)
 - [x] Contas admin conferidas no Supabase (`budniaklucas90@gmail.com` e `lucasbudniak0013@gmail.com` existem e estão confirmadas); login real validado de ponta a ponta com conta de teste criada e removida em seguida.
 - [x] `SITE_URL` do Supabase estava em `http://localhost:3000` e o domínio publicado não estava na lista de redirecionamentos — o link de "Esqueci minha senha" caía no localhost. Corrigido para `https://cryptocurrency-trading-dashboard-4935.lovable.app` com produção, preview e localhost na lista.
