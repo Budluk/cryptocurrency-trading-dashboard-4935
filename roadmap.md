@@ -176,3 +176,10 @@
 - [x] Teste ponta a ponta assinado: Worker -> `tradingview-webhook` respondeu 200 e o sinal de teste foi descartado por estar fora do pregao (sabado); `b3_signals` segue com 0 linhas.
 - [x] Allowlist temporaria do IP de teste revertida com rollback para a versao `1d2a8557`; o IP de teste recebe 403 e o Worker mantem apenas os IPs oficiais.
 - [ ] Alerta real no TradingView apontando para a URL do Worker (depende de criar o alerta no TradingView; o app nao gera sinal B3 sozinho).
+
+## Fechamento do relay B3 e sincronizacao do segredo (12/12/2026)
+- [x] `B3_WEBHOOK_SECRET` rotacionado de novo e sincronizado nos tres cofres (Cloudflare Worker, Supabase e GitHub Actions), sem o valor no chat; o GitHub exigiu modo sudo e o secret foi atualizado em 12/12/2026.
+- [x] `Daily Smoke` #21 (manual, commit `e43cf30`) verde em 13 s: `webhook B3 sem assinatura: 401` e `webhook B3 assinado: ignored`, provando que GitHub Actions e Supabase usam o mesmo segredo.
+- [x] Teste do Worker com o segredo novo: POST de IP permitido respondeu `{"received":true}` (200), confirmando o HMAC do Worker contra o Supabase; `b3_signals` seguiu com 0 linhas (sabado, fora do pregao).
+- [x] IP de teste removido do codigo no Quick Editor; versao `2eb4c5b1` ativa com a allowlist original e o segredo novo; o IP de teste recebe 403 e o GET responde 200.
+- [ ] Alerta real no TradingView apontando para https://b3-tradingview-relay.lucasbudniak0013.workers.dev/ (depende de criar o alerta no TradingView).
