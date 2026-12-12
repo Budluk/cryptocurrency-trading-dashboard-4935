@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
@@ -11,11 +12,23 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 const Auth = () => {
   const { toast } = useToast();
+  const navigate = useNavigate();
+
+  // Já logado com conta real: vai direto para o painel.
+  useEffect(() => {
+    const go = (u: { is_anonymous?: boolean } | null | undefined) => {
+      if (u && !u.is_anonymous) navigate("/", { replace: true });
+    };
+    supabase.auth.getSession().then(({ data }) => go(data.session?.user));
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, session) => go(session?.user));
+    return () => sub.subscription.unsubscribe();
+  }, [navigate]);
 
   const [mode, setMode] = useState<"signin" | "signup" | "reset">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const isValid = useMemo(() => {
     if (mode === "reset") {
@@ -26,8 +39,20 @@ const Auth = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isValid || isSubmitting) return;
+    if (isSubmitting) return;
 
+    // O botão fica sempre habilitado para não travar com preenchimento
+    // automático do navegador (que nem sempre dispara onChange).
+    if (!isValid) {
+      setFormError(
+        mode === "reset"
+          ? "Digite seu e-mail para receber o link."
+          : "Informe e-mail e senha (mínimo 6 caracteres).",
+      );
+      return;
+    }
+
+    setFormError(null);
     setIsSubmitting(true);
     try {
       if (mode === "signin") {
@@ -42,6 +67,7 @@ const Auth = () => {
           title: "Conectado",
           description: "Sessão iniciada com sucesso.",
         });
+        navigate("/", { replace: true });
       } else if (mode === "signup") {
         const { error } = await supabase.auth.signUp({
           email: email.trim(),
@@ -60,7 +86,7 @@ const Auth = () => {
         });
       } else if (mode === "reset") {
         const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-          redirectTo: window.location.origin,
+          redirectTo: `${window.location.origin}/reset-password`,
         });
 
         if (error) throw error;
@@ -76,11 +102,17 @@ const Auth = () => {
         err !== null && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
           ? err.message
           : undefined;
+      const friendly =
+        message === "Invalid login credentials" ? "E-mail ou senha incorretos. Se esqueceu a senha, use \"Esqueci minha senha\"."
+        : message === "User already registered" ? "Este e-mail já tem conta. Use a aba Entrar com sua senha."
+        : message === "Email not confirmed" ? "Confirme seu e-mail pelo link enviado antes de entrar."
+        : message;
       toast({
         title: "Erro",
-        description: message ?? "Não foi possível processar.",
+        description: friendly ?? "Não foi possível processar.",
         variant: "destructive",
       });
+      setFormError(friendly ?? "Não foi possível processar.");
     } finally {
       setIsSubmitting(false);
     }
@@ -102,6 +134,12 @@ const Auth = () => {
           </CardHeader>
 
           <CardContent>
+            {formError ? (
+              <p role="alert" className="mb-4 text-sm text-destructive">
+                {formError}
+              </p>
+            ) : null}
+
             {mode === "reset" ? (
               <form onSubmit={handleSubmit} className="space-y-4">
                 <div className="space-y-2">
@@ -133,7 +171,10 @@ const Auth = () => {
             ) : (
               <Tabs
                 value={mode}
-                onValueChange={(v) => setMode(v as "signin" | "signup")}
+                onValueChange={(v) => {
+                  setMode(v as "signin" | "signup");
+                  setFormError(null);
+                }}
                 className="w-full"
               >
                 <TabsList className="grid w-full grid-cols-2">
@@ -169,7 +210,7 @@ const Auth = () => {
                       />
                     </div>
 
-                    <Button type="submit" className="w-full" disabled={!isValid || isSubmitting}>
+                    <Button type="submit" className="w-full" disabled={isSubmitting}>
                       {isSubmitting ? "Entrando..." : "Entrar"}
                     </Button>
 
@@ -212,7 +253,7 @@ const Auth = () => {
                       />
                     </div>
 
-                    <Button type="submit" className="w-full" disabled={!isValid || isSubmitting}>
+                    <Button type="submit" className="w-full" disabled={isSubmitting}>
                       {isSubmitting ? "Criando..." : "Criar conta"}
                     </Button>
                   </form>

@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2.57.4";
+import { requireAdmin } from "../_shared/requireAdmin.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -344,14 +345,18 @@ Deno.serve(async (req) => {
     return new Response(null, { headers: corsHeaders });
   }
 
+  const caller = await requireAdmin(req, corsHeaders);
+  if (!caller.ok) return caller.response;
+
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
     const supabase = createClient(supabaseUrl, supabaseKey);
 
-    const { userId } = await req.json();
+    await req.json().catch(() => ({}));
     const ANONYMOUS_USER_ID = '00000000-0000-0000-0000-000000000000';
-    const targetUserId = userId || ANONYMOUS_USER_ID;
+    // Identidade vem somente da sessão verificada; o userId do corpo é ignorado.
+    const targetUserId = caller.userId ?? ANONYMOUS_USER_ID;
 
     console.log(`🔄 Auto-correção ML iniciada para user: ${targetUserId}`);
 

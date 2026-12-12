@@ -1,4 +1,5 @@
 // No external imports required
+import { requireAdmin } from '../_shared/requireAdmin.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -13,6 +14,9 @@ Deno.serve(async (req) => {
   }
 
   try {
+    const caller = await requireAdmin(req, corsHeaders);
+    if (!caller.ok) return caller.response;
+
     const { action, symbol, symbols } = await req.json();
     
     let result;

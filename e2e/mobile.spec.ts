@@ -1,10 +1,13 @@
 import { expect, test } from "@playwright/test";
 
+import { installFakeSession } from "./session";
+
 test.use({ viewport: { width: 390, height: 844 } });
 
 test("viewport 390x844 não transborda e mantém as abas de navegação visíveis", async ({
   page,
 }) => {
+  await installFakeSession(page);
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "AI Trading" })).toBeVisible();
 

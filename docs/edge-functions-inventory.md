@@ -50,3 +50,11 @@ Isso **não** significa código morto: clientes externos/manuais e testes podem 
 ## 5. Decisão
 
 Nenhuma função foi apagada. Limpeza/consolidação futura depende de indicação explícita do usuário. Os itens de maior prioridade para uma próxima rodada são (1) declarar `ml-auto-corrector` no `config.toml`, (2) alinhar o contrato `predict` e (3) centralizar as chamadas de IA no `aiRouter`.
+
+## Atualização de 09/12/2026 — limpeza executada
+
+O projeto remoto tinha **99 funções**, sendo 87 fora do repositório. Foram removidas 79 duplicatas legadas (famílias Bybit/Binance antigas, robôs, sinais, ML, proxies e o webhook antigo). Permaneceram 20: as 12 deste repositório + 8 de outros usos (`football-api`, `football-proxy`, `fetch-fixtures`, `fetch-odds`, `analyze-image`, `analyze-news`, `send-support-email`, `telegram-notifier`).
+
+- Backup do código: `%USERPROFILE%\Documents\edge-functions-backup-20261209` (72 `.eszip`; 7 funções não tinham corpo recuperável na API).
+- `admin-password-reset`, que não estava neste inventário, foi removida por ser um reset de senha aberto (`verify_jwt = false`, sem autenticação).
+- Segredos `B3_WEBHOOK_SECRET j` e `day trader ia 2` removidos por serem duplicata/lixo.

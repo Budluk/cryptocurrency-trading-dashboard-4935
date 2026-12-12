@@ -2000,6 +2000,7 @@ export type Database = {
           demo_account_id: string
           entry_price: number
           id: string
+          leverage: number
           opened_at: string
           pnl: number | null
           quantity: number
@@ -2018,6 +2019,7 @@ export type Database = {
           demo_account_id: string
           entry_price: number
           id?: string
+          leverage?: number
           opened_at?: string
           pnl?: number | null
           quantity: number
@@ -2035,6 +2037,7 @@ export type Database = {
           demo_account_id?: string
           entry_price?: number
           id?: string
+          leverage?: number
           opened_at?: string
           pnl?: number | null
           quantity?: number
@@ -4570,6 +4573,32 @@ export type Database = {
       decrypt_exchange_key: {
         Args: { encrypted_text: string }
         Returns: string
+      }
+      demo_close_position: {
+        Args: { p_exit_price: number; p_id: string; p_reason: string }
+        Returns: {
+          balance: number
+          pnl: number
+          total_pnl: number
+        }[]
+      }
+      demo_open_position: {
+        Args: {
+          p_entry_price: number
+          p_id: string
+          p_leverage: number
+          p_quantity: number
+          p_side: string
+          p_stop_loss: number
+          p_symbol: string
+          p_take_profit: number
+        }
+        Returns: number
+      }
+      demo_owner: { Args: Record<PropertyKey, never>; Returns: string }
+      demo_reset_account: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
       }
       encrypt_exchange_key: { Args: { plaintext: string }; Returns: string }
       has_role: {

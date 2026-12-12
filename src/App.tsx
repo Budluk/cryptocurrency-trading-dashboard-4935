@@ -1,4 +1,4 @@
-import React, { Suspense } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -8,6 +8,7 @@ import { PositionsProvider } from "@/contexts/PositionsContext";
 import { supabase } from "@/integrations/supabase/client";
 import Index from "./pages/Index";
 import Auth from "./pages/Auth";
+import ResetPassword from "./pages/ResetPassword";
 
 // Lazy load heavy components for code splitting
 const MultiAssetTrader = React.lazy(() => import("./components/MultiAssetTrader"));
@@ -35,11 +36,19 @@ const queryClient = new QueryClient({
   },
 });
 
-// Protected route wrapper - redirects to /auth if no session
+// Protected route wrapper - redirects to /auth if no signed-in (non-anonymous) session.
+// Trading functions only answer to signed-in administrators.
 const ProtectedRoute = () => {
-  // In a real app, you'd use a proper auth context
-  // For now, we allow access but the edge functions enforce JWT
-  return <Outlet />;
+  const [state, setState] = useState<'loading' | 'in' | 'out'>('loading');
+  useEffect(() => {
+    const apply = (user: { is_anonymous?: boolean } | null | undefined) =>
+      setState(user && !user.is_anonymous ? 'in' : 'out');
+    supabase.auth.getSession().then(({ data }) => apply(data.session?.user));
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, session) => apply(session?.user));
+    return () => sub.subscription.unsubscribe();
+  }, []);
+  if (state === 'loading') return null;
+  return state === 'in' ? <Outlet /> : <Navigate to="/auth" replace />;
 };
 
 const PublicRoute = () => {
@@ -58,6 +67,7 @@ const App = () => {
               {/* Public routes */}
               <Route element={<PublicRoute />}>
                 <Route path="/auth" element={<Auth />} />
+                <Route path="/reset-password" element={<ResetPassword />} />
               </Route>
               
               {/* Protected routes - JWT verified by edge functions */}

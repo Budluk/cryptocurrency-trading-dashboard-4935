@@ -18,6 +18,7 @@ function isOriginAllowed(req: Request): boolean {
 const BYBIT_API_KEY = Deno.env.get('BYBIT_API_KEY') || '';
 const BYBIT_API_SECRET = Deno.env.get('BYBIT_API_SECRET') || '';
 import { handleTradingChat } from "../_shared/tradingChat.ts";
+import { requireAdmin } from "../_shared/requireAdmin.ts";
 import { RISK, BUDGET, checkRiskBudget, riskStatusSnapshot, type RiskBudgetLimits, type RiskBudgetState } from "../_shared/autonomousRisk.ts";
 import { handleExchangeAction } from "../_shared/exchangeGateway.ts";
 // Correção de SL/TP com lado invertido: usa o teto central de 0,5%, não 2%.
@@ -82,26 +83,18 @@ Deno.serve(async (req) => {
   }
   if (typeof peek?.action === 'string' && peek.action.startsWith('chat_')) return handleTradingChat(req, (a, p) => runAction(a, p ?? {}));
 
-  try {
-    const authHeader = req.headers.get('Authorization');
-    const supabaseClient = createClient(
-      Deno.env.get('SUPABASE_URL')!,
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
-    );
+  const caller = await requireAdmin(req, corsHeaders);
+  if (!caller.ok) return caller.response;
 
-    // Autenticação OBRIGATÓRIA: identidade vem do JWT, nunca do corpo.
-    let userId: string | null = null;
-    let jwtUserId: string | null = null;
-    if (authHeader?.startsWith('Bearer ')) {
-      const { data: userData } = await supabaseClient.auth.getUser(authHeader.replace('Bearer ', ''));
-      jwtUserId = userData?.user?.id || null;
-      userId = jwtUserId;
-    }
+  try {
+    // Identidade vem somente do token verificado por requireAdmin, nunca do corpo.
+    const jwtUserId: string | null = caller.userId;
+    const userId: string | null = jwtUserId;
 
     console.log(`Bybit ${BYBIT_ENV.toUpperCase()} request - user: ${userId}`);
 
     const body = await req.json();
-    const { action, params: nestedParams, userId: bodyUserId, confirm_live: _confirmLive, ...restParams } = body;
+    const { action, params: nestedParams, userId: bodyUserId, ...restParams } = body;
 
     // Rejeitar userId enviado pelo cliente (previne cross-tenant).
     if (bodyUserId && bodyUserId !== userId) {
@@ -116,6 +109,7 @@ Deno.serve(async (req) => {
         status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
+
 
     const params = nestedParams || restParams;
 

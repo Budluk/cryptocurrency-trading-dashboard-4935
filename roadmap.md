@@ -1,11 +1,49 @@
 # Roadmap
 
+## Status e verificacao (10/12/2026)
+- [x] App publicado validado: login admin, abas, painel B3 com `WINZ26`/`WDOF27`, botoes "Simular entrada" visiveis e desabilitados sem sinal, demo como padrao, zero erros de console e zero funcoes com falha.
+- [x] FreeLLMAPI religado por tunel rapido; diagnostico `provider=freellmapi`, `fallback=false`. A URL e temporaria (procedimento em `docs/freellmapi-tunnel.md`).
+- [ ] SMTP proprio: bloqueado por falta da credencial do provedor (Resend/SendGrid/Gmail).
+- [ ] B3 real via TradingView (Worker Cloudflare + tunel fixo): bloqueado porque a conta Cloudflare nao esta autenticada nesta sessao e nao ha dominio confirmado para tunel nomeado.
+- [x] Checklist de go-live documentado em `docs/go-live-checklist.md`; ligar dinheiro real continua decisao do usuario.
+
+## Login e recuperação de senha (08/12/2026)
+- [x] Contas admin conferidas no Supabase (`budniaklucas90@gmail.com` e `lucasbudniak0013@gmail.com` existem e estão confirmadas); login real validado de ponta a ponta com conta de teste criada e removida em seguida.
+- [x] `SITE_URL` do Supabase estava em `http://localhost:3000` e o domínio publicado não estava na lista de redirecionamentos — o link de "Esqueci minha senha" caía no localhost. Corrigido para `https://cryptocurrency-trading-dashboard-4935.lovable.app` com produção, preview e localhost na lista.
+- [x] Formulário de acesso: botão sempre habilitado (não trava com preenchimento automático) e erro persistente no cartão, além do aviso rápido.
+- [x] E2E adaptado ao gate de login: sessão sintética para os testes de UI; ciclo demo só roda com `E2E_EMAIL`/`E2E_PASSWORD`.
+- [x] Correção publicada pelo Lovable em 08/12/2026 e validada no domínio de produção: login mostra erro inline, botão de recuperação responde e o pedido de reset envia `redirect_to` para `/reset-password` no domínio publicado.
+
+## Endurecimento das Edge Functions (09/12/2026 UTC)
+- [x] Senha de `lucasbudniak@gmail.com` redefinida direto no SQL Editor (sem depender de e-mail) e papel `admin` concedido em `public.user_roles`; login validado no app publicado com todas as abas, incluindo **Pesquisa**, sem erros de console e sem chamadas de função com falha.
+- [x] Oito funções redeployadas via CLI (`--use-api --yes`) com o `requireAdmin`: `bybit-trading`, `ai-market-analysis`, `ai-signal-gateway`, `ai-comprehensive-analysis`, `ml-adaptive-learning`, `ml-auto-corrector`, `order-flow-analysis` e `sentiment-analysis`.
+- [x] `ai-market-analysis` também exige administrador na análise de mercado (usa service role e provedores pagos); somente `ai_status` segue público e somente-leitura. `ml-auto-corrector` entrou no `config.toml` com `verify_jwt = true`.
+- [x] Sonda com a chave anônima em todas as oito funções passou a retornar **401**; a mesma chamada com o token de administrador retorna **200**. `ai_status` continua respondendo só provedor/fallback/latência.
+- [x] `ai-trading-intelligence` e `market-intelligence` (usadas por `useAITradingIntelligence`/`useMarketIntelligence`) também receberam `requireAdmin` e foram redeployadas; sonda anônima 401 e token admin 200 validados.
+- [x] `admin-password-reset` removida: estava com `verify_jwt = false`, aceitava `email` sem autenticação, não existe no repositório nem é chamada pelo frontend — era um reset de senha aberto para qualquer pessoa com a chave anônima.
+- [ ] Superfície legada: o projeto tem 99 funções, 67 com `verify_jwt = false`, muitas de versões antigas (Bybit/Binance/robô/e-mail). `send-password-reset-email` e `execute-trades` continuam abertas e sem uso no frontend; não foram removidas porque o projeto Supabase é compartilhado com outros apps. Revisar/desativar com o dono de cada app.
+- [ ] E-mail de recuperação ainda depende de SMTP próprio: o SMTP padrão do plano free não entrega de forma confiável (pedido de reset retorna 200, mas a mensagem não chega).
+- [x] FreeLLMAPI publicado por túnel rápido do Cloudflare e configurado em `FREELLMAPI_URL` + `FREELLMAPI_KEY`; diagnóstico do chat passou a retornar provedor `freellmapi` sem fallback. A URL é temporária: ao reiniciar o túnel ela muda (procedimento em `docs/freellmapi-tunnel.md`).
+
+## Limpeza de duplicatas (09/12/2026 UTC)
+- [x] Removidas **79 Edge Functions legadas** que duplicavam as 12 do app (famílias antigas Bybit/Binance, robôs, sinais, ML, notificadores, proxy de dados e o webhook antigo). O projeto caiu de 99 para **20 funções**.
+- [x] Antes de apagar, o código de 72 funções foi baixado para `%USERPROFILE%\Documents\edge-functions-backup-20261209` (`.eszip`). As outras 7 não tinham código recuperável pela API (`Function store not found`), então nada foi perdido.
+- [x] Mantidas 12 do app + 8 de outros usos: `football-api`, `football-proxy`, `fetch-fixtures`, `fetch-odds`, `analyze-image`, `analyze-news`, `send-support-email`, `telegram-notifier`. Nenhuma delas é chamada pelo frontend deste repositório.
+- [x] Segredos duplicados/lixo removidos: `B3_WEBHOOK_SECRET j` e `day trader ia 2`. `B3_WEBHOOK_SECRET` e `TRADINGVIEW_WEBHOOK_SECRET` foram mantidos (usados pelo `tradingview-webhook`).
+- [x] Pós-limpeza: `exchange_list` (9 venues), diagnóstico `freellmapi` e login/todas as abas validados; sondas anônimas seguem em 401 e nenhuma ordem real foi executada.
+
 ## Confiabilidade e validação (05/12/2026)
 - [ ] Conectar e validar um alerta TradingView B3 real — autorização Cloudflare recusada; nenhuma publicação externa será feita sem autorização.
 - [x] FreeLLMAPI: endereço normalizado, teste com limite de 8 s e aviso no chat sem expor segredos; resposta real depende do seu computador e túnel ligados.
 - [x] Avaliação demo com custos hipotéticos, queda acumulada e sequência de perdas (testada; leitura real exige login).
 - [x] Painel B3 avisa sinal com mais de 5 min, pregão fechado e falha de atualização.
 - [x] Intermediário Cloudflare aceita apenas origens oficiais do TradingView e alertas B3 válidos (testado).
+
+## Publicação e deploy (06/12/2026)
+- [x] Alterações pendentes do Lovable publicadas pelo botão **Publicar** (ícones demo/conta real na B3 e cripto, avaliação demo com custos hipotéticos, avisos de sinal B3 e chat com fallback em 8 s).
+- [x] `ai-market-analysis` redeployada pela aba **Code** com `_shared/aiRouter.ts` (13.320 bytes) e `_shared/aiDiagnostic.ts` (1.430 bytes), conferidos por SHA-256 (normalizado) contra o commit `f7ef5c8`.
+- [x] App publicado validado: demo é o padrão, ícones alternam demo/real, `Rodar 1 ciclo` abriu 1 posição paper sem ordens reais, avaliação demo e avisos do painel B3 renderizam, sem erros de console.
+- [x] Diagnóstico real no app publicado: provedor `groq` (fallback), ~0,5 s, sem chaves, URLs ou corpo de resposta.
 
 ## Correção dos erros do preview
 - [x] Tipos das análises com envelope (`ComprehensiveAIEnvelope`) e falhas tratadas retornando cache/nulo; painel validado por typecheck, lint, Vitest e E2E sem ordens reais
@@ -78,7 +116,7 @@
 - [ ] Alertas de "senhas vazadas" — exigem plano Pro do Supabase
 
 ## Pendências externas/opcionais
-- [ ] FreeLLMAPI sem endereço público (Cloudflare Tunnel pendente); o roteador já usa Groq/OpenAI/Lovable
+- [x] FreeLLMAPI com endereço público por túnel rápido do Cloudflare (09/12/2026); a URL é temporária e o roteador volta ao Groq/OpenAI/Lovable se o túnel cair
 - [ ] Créditos na OpenAI/Lovable para reduzir a dependência do free tier do Groq
 - [x] `B3_WEBHOOK_SECRET` configurado no GitHub Actions e validado pelo `Daily Smoke` #7; o teste assinado passou a rodar em vez de ser pulado.
 - [ ] `ai_status` exige o JWT da própria função (`verify_jwt = true`); chamada pública não foi habilitada
@@ -98,6 +136,11 @@
 - [x] `Daily Smoke` #7 verde (`46209107668`): webhook B3 assinado `ignored`, `place_order` em `dry_run` e 0 erros de aplicação.
 - [x] Release `v1.0.7` permanece Latest em `bd77202`; CI #49 verde e nenhuma ordem real executada.
 
+## Sinal antes da operação na B3 (07/12/2026)
+- [x] Cartões de mini índice e mini dólar mostram o sinal pré-entrada e um botão **Simular entrada** que só abre a posição paper depois da confirmação com entrada, stop, alvo, risco e R:R.
+- [x] A simulação é local (por navegador), separada do ledger demo em USDT; não envia ordem, não altera `b3_signals` e bloqueia sinal antigo, contrato vencido, pregão fechado ou atualização indisponível.
+- [x] Testes: regras puras de sinal/risco/storage em `src/lib/b3Paper.test.ts` (8) e E2E do fluxo de confirmação com relógio fixo em pregão, sem `place_order`.
+
 ## Conexão segura TradingView B3
 - [x] Scripts de relay com assinatura HMAC v1 adicionados em `relay/` (`cloudflare-worker.js`, `relay-b3.mjs` e README), sem segredo no código.
 - [x] `tradingview-webhook` com HMAC v1 (`X-B3-Timestamp` + `timestamp.corpo`) redeployada pela aba **Code** em 04/12/2026; requisição sem assinatura e com assinatura falsa retornam 401.
@@ -115,6 +158,7 @@
 - [x] Teste de componente do card cobre selos aprovado/reprovado, entrada estimada e ausência de `get_positions` na simulação (`TradeLiveChart.test.tsx`, 5 testes).
 - [x] E2E do modo demo estabilizado: a fronteira "depois do demo" passou a ser marcada após o estado demo assentar, eliminando a corrida com uma leitura `get_positions` em voo.
 - [x] Validação: `typecheck`, `lint:ci` com 0 avisos, 66 testes, build e E2E 6/6 verdes. Nenhuma ordem real executada.
+- [x] Timeout do E2E ajustado em 07/12/2026: o cenário demo cria conta anônima e faz várias idas ao Supabase, então ganhou limite próprio de 180 s (demais testes ficam com 90 s) e espera o saldo demo carregar em vez de `waitForTimeout`; commit `182ea10` com CI 8/8 verde.
 
 ## Diagnóstico da IA no chat
 - [x] Botão manual de diagnóstico no chat com provedor, fallback, tempo e tentativas (via `ai-market-analysis`/`research_ai_diagnostic`, sem gateway gerenciado e sem vazar segredos).
@@ -125,3 +169,17 @@
 
 ## Sinais B3 antes da entrada
 - [x] Painel B3 mostra compra/venda, entrada prevista, stop, alvo e horário para WIN/WDO, filtrando apenas sinal não executado do contrato vigente (`latestB3PreEntry`), com badge “Sem execução” e histórico; testes em `src/lib/b3Contracts.test.ts` (9 testes). (commit `9fa0ab0`)
+
+## Relay Cloudflare do TradingView B3 (12/12/2026)
+- [x] Worker `b3-tradingview-relay` publicado em https://b3-tradingview-relay.lucasbudniak0013.workers.dev (conta Cloudflare ff7c53216088a06e0faf8d73d90cf90f); GET responde 200 e POST so aceita os IPs oficiais do TradingView.
+- [x] `B3_WEBHOOK_SECRET` rotacionado nos dois lados (Cloudflare Worker e Supabase Edge Functions) em 12/12/2026, sem o valor passar pelo chat.
+- [x] Teste ponta a ponta assinado: Worker -> `tradingview-webhook` respondeu 200 e o sinal de teste foi descartado por estar fora do pregao (sabado); `b3_signals` segue com 0 linhas.
+- [x] Allowlist temporaria do IP de teste revertida com rollback para a versao `1d2a8557`; o IP de teste recebe 403 e o Worker mantem apenas os IPs oficiais.
+- [ ] Alerta real no TradingView apontando para a URL do Worker (depende de criar o alerta no TradingView; o app nao gera sinal B3 sozinho).
+
+## Fechamento do relay B3 e sincronizacao do segredo (12/12/2026)
+- [x] `B3_WEBHOOK_SECRET` rotacionado de novo e sincronizado nos tres cofres (Cloudflare Worker, Supabase e GitHub Actions), sem o valor no chat; o GitHub exigiu modo sudo e o secret foi atualizado em 12/12/2026.
+- [x] `Daily Smoke` #21 (manual, commit `e43cf30`) verde em 13 s: `webhook B3 sem assinatura: 401` e `webhook B3 assinado: ignored`, provando que GitHub Actions e Supabase usam o mesmo segredo.
+- [x] Teste do Worker com o segredo novo: POST de IP permitido respondeu `{"received":true}` (200), confirmando o HMAC do Worker contra o Supabase; `b3_signals` seguiu com 0 linhas (sabado, fora do pregao).
+- [x] IP de teste removido do codigo no Quick Editor; versao `2eb4c5b1` ativa com a allowlist original e o segredo novo; o IP de teste recebe 403 e o GET responde 200.
+- [ ] Alerta real no TradingView apontando para https://b3-tradingview-relay.lucasbudniak0013.workers.dev/ (depende de criar o alerta no TradingView).

@@ -1,4 +1,5 @@
 import { aiFetch } from '../_shared/aiRouter.ts';
+import { requireAdmin } from "../_shared/requireAdmin.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.57.4";
 
 
@@ -298,6 +299,9 @@ Deno.serve(async (req) => {
     return new Response(null, { headers: corsHeaders });
   }
 
+  const caller = await requireAdmin(req, corsHeaders);
+  if (!caller.ok) return caller.response;
+
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -317,25 +321,9 @@ Deno.serve(async (req) => {
       '00000000-0000-0000-0000-000000000001',
     ];
 
-    let userId: string | null = null;
-
-    const authHeader = req.headers.get('Authorization');
-    if (authHeader?.startsWith('Bearer ')) {
-      const jwt = authHeader.slice('Bearer '.length);
-      const { data: { user } } = await supabase.auth.getUser(jwt);
-      if (user?.id) {
-        userId = user.id;
-      }
-    }
-
-    if (!userId) {
-      if (requestUserId && ANONYMOUS_IDS.includes(requestUserId)) {
-        userId = requestUserId;
-      } else {
-        // Allow any userId for unauthenticated access
-        userId = requestUserId || ANONYMOUS_IDS[0];
-      }
-    }
+    // Identidade vem somente da sessão verificada; o userId do corpo é ignorado.
+    void requestUserId;
+    const userId: string = caller.userId ?? ANONYMOUS_IDS[0];
 
     console.log(`🧠 Iniciando análise ML...`);
     

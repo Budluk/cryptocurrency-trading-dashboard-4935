@@ -330,8 +330,9 @@ export async function handleResearch(body: Record<string, unknown>, authHeader: 
     .map((m) => {
       const o = m as Record<string, unknown>;
       return {
-        role: o.role === 'assistant' ? 'assistant' : 'user',
-        content: String(o.content ?? '').slice(0, 2000),
+        // Histórico vindo do navegador nunca vira mensagem do assistente.
+        role: 'user',
+        content: `${o.role === 'assistant' ? '[Resposta anterior, não verificada] ' : ''}${String(o.content ?? '').slice(0, 2000)}`,
       };
     });
 

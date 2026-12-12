@@ -1,5 +1,7 @@
 import { expect, test, type ConsoleMessage, type Page } from "@playwright/test";
 
+import { installFakeSession, signInWithTestAccount } from "./session";
+
 const BYBIT_TRADING_ROUTE = "**/functions/v1/bybit-trading";
 
 /**
@@ -59,6 +61,7 @@ test.beforeEach(async ({ page }) => {
 
 test("carrega o dashboard sem erros de console não-TradingView", async ({ page }) => {
   const errors = collectConsoleErrors(page);
+  await installFakeSession(page);
 
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "AI Trading" })).toBeVisible();
@@ -75,6 +78,7 @@ test("carrega o dashboard sem erros de console não-TradingView", async ({ page 
 test("Visão geral mostra B3 + corretoras, as 9 venues e os contratos vigentes", async ({
   page,
 }) => {
+  await installFakeSession(page);
   await page.goto("/");
 
   await expect(page.getByRole("tab", { name: "Visão geral" })).toHaveAttribute(
@@ -104,7 +108,101 @@ test("Visão geral mostra B3 + corretoras, as 9 venues e os contratos vigentes",
   await expect(page.getByText(/WDOZ26/).filter({ visible: true }).first()).toBeVisible();
 });
 
+test("B3 exibe o sinal e só simula WIN/WDO após confirmação, sem ordem real", async ({
+  page,
+}) => {
+  await installFakeSession(page);
+
+  // Fixa o horário em um pregão com contratos vigentes (03/12/2026, 12:00 BRT).
+  // O shim mantém timers reais; só Date.now()/new Date() ficam parados.
+  const fixed = Date.parse("2026-12-03T15:00:00Z");
+  await page.addInitScript({
+    content: `(() => {
+      const fixed = ${fixed};
+      const RealDate = Date;
+      function FakeDate(...args) {
+        return args.length === 0 ? new RealDate(fixed) : new RealDate(...args);
+      }
+      FakeDate.now = () => fixed;
+      FakeDate.parse = RealDate.parse;
+      FakeDate.UTC = RealDate.UTC;
+      FakeDate.prototype = RealDate.prototype;
+      window.Date = FakeDate;
+    })();`,
+  });
+
+  const orders: Array<{ action?: string }> = [];
+  await page.route(BYBIT_TRADING_ROUTE, async (route) => {
+    let body: { action?: string } = {};
+    try {
+      body = route.request().postDataJSON() as { action?: string };
+    } catch {
+      // health check sem corpo
+    }
+    orders.push(body);
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ success: false, error: "stubbed by E2E" }),
+    });
+  });
+
+  const row = (symbol: string, side: string, price: number, stop: number, take: number, at: string) => ({
+    symbol, side, price, confidence: 85,
+    stop_loss: stop, take_profit: take, created_at: at, executed: false,
+  });
+  await page.route("**/rest/v1/b3_signals*", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        row("WINZ26", "BUY", 130000, 129900, 130200, "2026-12-03T14:58:00Z"),
+        row("WDOF27", "SELL", 5400, 5405, 5390, "2026-12-03T14:57:00Z"),
+      ]),
+    }),
+  );
+
+  await page.goto("/");
+  await page.locator("summary").filter({ hasText: "Mini índice e mini dólar (B3)" }).click();
+
+  const win = page.getByLabel("Sinal pré-entrada Mini índice");
+  const wdo = page.getByLabel("Sinal pré-entrada Mini dólar");
+  // A carga inicial do painel (charts + consultas) pode passar de 5 s em
+  // runners lentos; espera explícita em vez de depender do timeout padrão.
+  await expect(win.getByText("Compra")).toBeVisible({ timeout: 20_000 });
+  await expect(win.getByText("130.000")).toBeVisible();
+  await expect(wdo.getByText("Venda")).toBeVisible();
+  await expect(wdo.getByText("5.400")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Simular entrada Mini índice" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Simular entrada Mini dólar" })).toBeEnabled();
+
+  await page.getByRole("button", { name: "Simular entrada Mini índice" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: /Confirmar simulação/ })).toBeVisible();
+  await expect(dialog.getByText(/Compra · WINZ26/)).toBeVisible();
+  await expect(dialog.getByText("R$ 20,00")).toBeVisible();
+  await expect(dialog.getByText("1 : 2")).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("b3-paper-simulations"))).toBe(null);
+
+  await dialog.getByRole("button", { name: "Confirmar simulação" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(win.getByLabel("Simulação aberta Mini índice")).toBeVisible();
+  await expect(win.getByText(/Compra · 1 contrato/)).toBeVisible();
+
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("b3-paper-simulations") ?? "[]"));
+  expect(stored).toHaveLength(1);
+  expect(stored[0]).toMatchObject({ symbol: "WINZ26", side: "BUY", entryPrice: 130000, contracts: 1 });
+
+  // Recarregar mantém a simulação local e nenhuma ordem real foi enviada.
+  await page.reload();
+  await page.locator("summary").filter({ hasText: "Mini índice e mini dólar (B3)" }).click();
+  await expect(page.getByLabel("Simulação aberta Mini índice")).toBeVisible();
+  expect(orders.filter((body) => body.action === "place_order")).toEqual([]);
+});
+
 test("Simular ordem envia dry_run=true e nunca uma ordem real", async ({ page }) => {
+  await installFakeSession(page);
+
   type BybitBody = { action?: string; params?: Record<string, unknown> };
   const sentBodies: BybitBody[] = [];
 
@@ -151,9 +249,24 @@ test("Simular ordem envia dry_run=true e nunca uma ordem real", async ({ page })
 });
 
 test("Modo demo roda ciclo paper, persiste e nunca envia ordem real", async ({ page }) => {
+  // O modo demo agora é resolvido no servidor e exige sessão autenticada.
+  // Sem uma conta de teste admin no CI, o cenário fica fora (as funções de
+  // demo não são executadas anonimamente).
+  test.skip(
+    !process.env.E2E_EMAIL || !process.env.E2E_PASSWORD,
+    "Requer E2E_EMAIL/E2E_PASSWORD com uma conta admin de teste",
+  );
+  // O cenário faz várias idas ao Supabase (conta demo, posições, reload).
+  // Em runners lentos isso passa de 60 s, então o limite maior vale só aqui.
+  test.setTimeout(180_000);
   type BybitBody = { action?: string; params?: Record<string, unknown> };
   const sent: Array<{ body: BybitBody; afterDemo: boolean }> = [];
   let afterDemo = false;
+  // A conta demo vem do Supabase; espera o load terminar antes do ciclo.
+  const demoLoaded = page.waitForEvent("console", {
+    predicate: (message) => message.text().includes("[DEMO] Conta $"),
+    timeout: 45_000,
+  });
 
   await page.route(BYBIT_TRADING_ROUTE, async (route) => {
     const request = route.request();
@@ -205,25 +318,25 @@ test("Modo demo roda ciclo paper, persiste e nunca envia ordem real", async ({ p
     }),
   );
 
+  await signInWithTestAccount(page);
   await page.goto("/");
   await page.getByRole("tab", { name: "Robô" }).click();
-  // Aguarda as leituras globais da aba Visão geral: uma get_positions em voo
-  // não pode ser atribuída ao modo demo recém-ativado.
-  await page.waitForTimeout(1500);
-  await page.getByRole("switch").first().click();
+  // O demo é o padrão: a primeira carga já abre em paper, sem chave gravada.
   await expect(page.getByText("Modo Demo (paper)")).toBeVisible();
+  await expect(page.getByRole("switch").first()).toBeChecked();
   await expect
     .poll(() => page.evaluate(() => localStorage.getItem("trading-demo-mode")))
-    .toBe("true");
-  // Um timer de leitura do modo real pode já estar em voo quando o switch é
-  // clicado; espera ele terminar para não atribuir a chamada ao ciclo demo.
-  await page.waitForTimeout(1000);
+    .toBe(null);
+  // Um ciclo disparado antes do load da conta demo abortaria por falta de
+  // conta; o console confirma o load e o saldo não-zero confirma a pintura.
+  await demoLoaded;
+  await expect(page.getByText(/Saldo virtual: \$[1-9][\d,.]*/)).toBeVisible();
   afterDemo = true;
 
   await page.getByRole("button", { name: /Rodar 1 ciclo/ }).click();
-  await expect(page.getByText(/Posições: 1\/10/)).toBeVisible({ timeout: 15000 });
+  await expect(page.getByText(/Posições: 1\/10/)).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText("Gráfico de operações em andamento")).toBeVisible();
-  await expect(page.getByText(/Demo: [+-]?\$[\d.]+ \(1\)/)).toBeVisible();
+  await expect(page.getByText(/Demo: [+-]?\$[\d.]+ \(1\)/)).toBeVisible({ timeout: 30_000 });
 
   const demoBodies = sent.filter((entry) => entry.afterDemo).map((entry) => entry.body);
   expect(demoBodies.some((body) => body.action === "get_tickers")).toBe(true);
