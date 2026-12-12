@@ -169,3 +169,10 @@
 
 ## Sinais B3 antes da entrada
 - [x] Painel B3 mostra compra/venda, entrada prevista, stop, alvo e horário para WIN/WDO, filtrando apenas sinal não executado do contrato vigente (`latestB3PreEntry`), com badge “Sem execução” e histórico; testes em `src/lib/b3Contracts.test.ts` (9 testes). (commit `9fa0ab0`)
+
+## Relay Cloudflare do TradingView B3 (12/12/2026)
+- [x] Worker `b3-tradingview-relay` publicado em https://b3-tradingview-relay.lucasbudniak0013.workers.dev (conta Cloudflare ff7c53216088a06e0faf8d73d90cf90f); GET responde 200 e POST so aceita os IPs oficiais do TradingView.
+- [x] `B3_WEBHOOK_SECRET` rotacionado nos dois lados (Cloudflare Worker e Supabase Edge Functions) em 12/12/2026, sem o valor passar pelo chat.
+- [x] Teste ponta a ponta assinado: Worker -> `tradingview-webhook` respondeu 200 e o sinal de teste foi descartado por estar fora do pregao (sabado); `b3_signals` segue com 0 linhas.
+- [x] Allowlist temporaria do IP de teste revertida com rollback para a versao `1d2a8557`; o IP de teste recebe 403 e o Worker mantem apenas os IPs oficiais.
+- [ ] Alerta real no TradingView apontando para a URL do Worker (depende de criar o alerta no TradingView; o app nao gera sinal B3 sozinho).
