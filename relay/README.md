@@ -23,3 +23,5 @@ Não publique a versão Node local como endpoint público sem proteção de orig
 2. Salvar o mesmo `B3_WEBHOOK_SECRET` no Worker e no Supabase conectado, usando os respectivos cofres, nunca no código ou no alerta.
 3. Criar alerta de condição M1 confirmado em M5, com o contrato vigente, JSON numérico e confiança de pelo menos 80%, durante o pregão.
 4. Conferir entrega no TradingView, o sinal no painel e a rejeição de requisições sem origem/assinatura válida.
+
+Guia passo a passo (JSON do alerta, horario, contrato vigente e erros comuns): docs/tradingview-b3-alert.md.
