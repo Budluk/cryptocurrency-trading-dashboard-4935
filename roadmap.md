@@ -189,3 +189,10 @@
 - [x] `b3_signals` com 0 linhas; Worker GET 200 e POST de IP nao autorizado 403; app publicado carrega com painel B3 (WINZ26/WDOF27) e botoes Simular entrada.
 - [x] Checagem somente leitura no chat: kill switch inativo, blacklist vazia, top 5 por giro e BTCUSDT 15m com gate bloqueado por RVOL 0,36 (< 1,5); nenhuma ordem executada.
 - [ ] Alerta real do TradingView apontando para a URL do Worker (pendente do usuario).
+
+## Revalidacao de seguranca (13/12/2026)
+- [x] Sondas anonimas nas 10 funcoes de trading/ML/mercado retornam 401; `tradingview-webhook` sem assinatura retorna 401.
+- [x] Auth: Site URL em https://cryptocurrency-trading-dashboard-4935.lovable.app e 14 redirect URLs permitidas; SMTP custom segue desligado.
+- [x] Diagnostico da IA: `freellmapi` com network_error e fallback `groq` success em 374 ms, sem vazar chaves, URLs ou corpo.
+- [ ] 2FA do GitHub: fluxo iniciado em 13/12/2026 (exige codigo do app autenticador e codigos de recuperacao salvos).
+- [ ] SMTP proprio e alerta real do TradingView (pendentes de credencial/alerta do usuario).
