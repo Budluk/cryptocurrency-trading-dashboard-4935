@@ -207,3 +207,13 @@
 - [ ] Dependabot alerts do GitHub: o botao Enable da UI nao disparou POST; ativar manualmente em Settings > Advanced Security.
 - [ ] 2FA do GitHub: sudo concluido e QR exibido em 13/12/2026; falta escanear no app autenticador e informar o codigo de 6 digitos.
 - [ ] Revisar contas admin: hoje ha 3 (lucasbudniak@gmail.com, lucasbudniak0013@gmail.com, budniaklucas90@gmail.com); manter somente a ativa se as demais nao forem usadas.
+
+## Advisor de seguranca (13/12/2026)
+- [x] Advisor caiu de 39 para 7 avisos e 0 erros depois do endurecimento de privilegios.
+- [x] 22 funcoes publicas deixaram de ser executaveis por anon (demo, triggers e helpers).
+- [x] `authenticated` mantem apenas `calculate_trading_performance`, `demo_open_position`, `demo_close_position`, `demo_reset_account`, `demo_owner` e `has_role`.
+- [x] `check_user_exists` e `encrypt_exchange_key` revogadas tambem de `authenticated` (fecha enumeracao de e-mail e criptografia via RPC).
+- [x] `search_path` fixo em `update_real_accounts_updated_at` e `update_funding_operations_log_updated_at`.
+- [x] Migration `20261213120000_harden_anon_execute_privileges.sql`; sondas anon em `check_user_exists` e `demo_reset_account` retornam 401 permission denied.
+- [x] App publicado recarregado logado, painel B3 e demo sem erros de console apos as revogacoes.
+- [ ] Avisos restantes: leaked password protection (exige plano Pro) e patch de versao do Postgres (upgrade gerenciado).
