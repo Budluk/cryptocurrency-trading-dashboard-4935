@@ -217,3 +217,4 @@
 - [x] Migration `20261213120000_harden_anon_execute_privileges.sql`; sondas anon em `check_user_exists` e `demo_reset_account` retornam 401 permission denied.
 - [x] App publicado recarregado logado, painel B3 e demo sem erros de console apos as revogacoes.
 - [ ] Avisos restantes: leaked password protection (exige plano Pro) e patch de versao do Postgres (upgrade gerenciado).
+- [x] `Daily Smoke` #23 manual (run 49108193905) verde em 16 s depois das revogacoes: `webhook B3 assinado: ignored`, `place_order: simulado, reason=dry_run`, `bot_errors (24h): 0` e `b3_signals` com 0 linhas.
