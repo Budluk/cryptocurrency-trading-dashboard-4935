@@ -78,7 +78,7 @@ const AutoTraderSettings = () => {
       if (!userId) {
         toast({
           title: "💾 Configuração local",
-          description: "Entre em uma conta (ou ative login anônimo) para salvar no Supabase.",
+          description: "Entre na sua conta para salvar no Supabase.",
         });
         return;
       }

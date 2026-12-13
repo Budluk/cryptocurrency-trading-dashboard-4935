@@ -196,3 +196,14 @@
 - [x] Diagnostico da IA: `freellmapi` com network_error e fallback `groq` success em 374 ms, sem vazar chaves, URLs ou corpo.
 - [ ] 2FA do GitHub: fluxo iniciado em 13/12/2026 (exige codigo do app autenticador e codigos de recuperacao salvos).
 - [ ] SMTP proprio e alerta real do TradingView (pendentes de credencial/alerta do usuario).
+
+## Endurecimento de autenticacao (13/12/2026)
+- [x] Login anonimo desativado no Supabase: `/auth/v1/signup` agora retorna 422 `anonymous_provider_disabled`.
+- [x] Limpeza: 713 usuarios anonimos e 713 profiles correspondentes removidos; restaram 4 contas reais e 0 anonimas.
+- [x] Senha minima elevada para 10 caracteres e expiracao do OTP de e-mail reduzida para 3600 s (era 86400).
+- [x] `.env.example` com `VITE_SUPABASE_ANONYMOUS_SIGNIN=false`; texto do AutoTraderSettings nao menciona mais login anonimo.
+- [x] Qualidade local: `typecheck`, `lint:ci`, 85 testes, `build` e `npm audit` (0 vulnerabilidades).
+- [x] App publicado recarregado logado, painel B3 (WINZ26/WDOF27) e 3 botoes Simular entrada; `b3_signals` segue com 0 linhas.
+- [ ] Dependabot alerts do GitHub: o botao Enable da UI nao disparou POST; ativar manualmente em Settings > Advanced Security.
+- [ ] 2FA do GitHub: sudo concluido e QR exibido em 13/12/2026; falta escanear no app autenticador e informar o codigo de 6 digitos.
+- [ ] Revisar contas admin: hoje ha 3 (lucasbudniak@gmail.com, lucasbudniak0013@gmail.com, budniaklucas90@gmail.com); manter somente a ativa se as demais nao forem usadas.
