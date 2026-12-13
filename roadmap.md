@@ -183,3 +183,9 @@
 - [x] Teste do Worker com o segredo novo: POST de IP permitido respondeu `{"received":true}` (200), confirmando o HMAC do Worker contra o Supabase; `b3_signals` seguiu com 0 linhas (sabado, fora do pregao).
 - [x] IP de teste removido do codigo no Quick Editor; versao `2eb4c5b1` ativa com a allowlist original e o segredo novo; o IP de teste recebe 403 e o GET responde 200.
 - [ ] Alerta real no TradingView apontando para https://b3-tradingview-relay.lucasbudniak0013.workers.dev/ (depende de criar o alerta no TradingView).
+
+## Validacao pos-rotacao do segredo (13/12/2026)
+- [x] `Daily Smoke` #22 agendado (12:00 UTC) verde em 12 s com `webhook B3 assinado: ignored`, confirmando o segredo rotacionado tambem no caminho agendado (run 49063636203).
+- [x] `b3_signals` com 0 linhas; Worker GET 200 e POST de IP nao autorizado 403; app publicado carrega com painel B3 (WINZ26/WDOF27) e botoes Simular entrada.
+- [x] Checagem somente leitura no chat: kill switch inativo, blacklist vazia, top 5 por giro e BTCUSDT 15m com gate bloqueado por RVOL 0,36 (< 1,5); nenhuma ordem executada.
+- [ ] Alerta real do TradingView apontando para a URL do Worker (pendente do usuario).
