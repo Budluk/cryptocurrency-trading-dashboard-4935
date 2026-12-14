@@ -16,6 +16,7 @@ import {
   removeB3Simulation, type B3PaperSimulation, type B3SimulationPreview,
 } from '@/lib/b3Paper';
 import { signalFreshness } from '@/lib/dataFreshness';
+import { B3LiveCharts } from '@/components/B3LiveCharts';
 import { ArrowUpRight, ArrowDownRight, RefreshCw, FlaskConical, Wallet, PlayCircle, X } from 'lucide-react';
 
 type Row = { symbol: string; side: string; price: number; confidence: number; stop_loss: number | null; take_profit: number | null; created_at: string; executed: boolean };
@@ -178,6 +179,7 @@ export const B3Panel = () => {
         </div>
       </CardHeader>
       <CardContent className="space-y-5">
+        <B3LiveCharts />
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
           <span>{dataUpdatedAt ? `Última consulta: ${time(new Date(dataUpdatedAt).toISOString())}` : 'Sem consulta concluída'} · preço do sinal, não cotação ao vivo</span>
           <Button variant="ghost" size="sm" disabled={isFetching} onClick={() => void refetch()}><RefreshCw aria-hidden="true" className={`mr-2 h-4 w-4 ${isFetching ? 'animate-spin' : ''}`} />Atualizar sinais</Button>

@@ -22,6 +22,21 @@ export function activeContract(asset: B3Asset, now = new Date()): string | null 
   return B3_CONTRACT_SCHEDULE.find((c) => c.symbol.startsWith(asset) && c.from <= day && day <= c.to)?.symbol ?? null;
 }
 
+/**
+ * Símbolo do contrato no TradingView (ex.: WINZ26 → BMFBOVESPA:WINZ2026).
+ * Fora da vigência cadastrada cai no contrato contínuo (WIN1!/WDO1!).
+ */
+export function tradingViewSymbol(asset: B3Asset, now = new Date()): string {
+  const contract = activeContract(asset, now);
+  const months = 'FGHJKMNQUVXZ';
+  const letter = contract?.charAt(3) ?? '';
+  const year = contract?.slice(4);
+  if (!contract || !months.includes(letter) || !/^\d{2}$/.test(year ?? '')) {
+    return `BMFBOVESPA:${asset}1!`;
+  }
+  return `BMFBOVESPA:${contract.slice(0, 3)}${letter}20${year}`;
+}
+
 export const assetOf = (symbol: string): B3Asset | null =>
   symbol.toUpperCase().startsWith('WIN') ? 'WIN' : symbol.toUpperCase().startsWith('WDO') ? 'WDO' : null;
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activeContract, isB3SessionOpen, pointsAndValue, latestB3PreEntry } from './b3Contracts';
+import { activeContract, isB3SessionOpen, pointsAndValue, latestB3PreEntry, tradingViewSymbol } from './b3Contracts';
 
 describe('B3', () => {
   const now = new Date('2026-12-03T15:00:00Z');
@@ -42,5 +42,14 @@ describe('B3', () => {
   it('valor do ponto: WIN R$0,20 e WDO R$10', () => {
     expect(pointsAndValue('WIN', 130000, 130100).brl).toBeCloseTo(20);
     expect(pointsAndValue('WDO', 5400, 5405).brl).toBeCloseTo(50);
+  });
+  it('gráfico do TradingView acompanha o contrato vigente', () => {
+    expect(tradingViewSymbol('WIN', new Date('2026-12-16T15:00:00Z'))).toBe('BMFBOVESPA:WINZ2026');
+    expect(tradingViewSymbol('WIN', new Date('2026-12-17T15:00:00Z'))).toBe('BMFBOVESPA:WINF2027');
+    expect(tradingViewSymbol('WDO', new Date('2026-12-03T15:00:00Z'))).toBe('BMFBOVESPA:WDOF2027');
+  });
+  it('fora da vigência o gráfico cai no contrato contínuo', () => {
+    expect(tradingViewSymbol('WIN', new Date('2027-03-01T15:00:00Z'))).toBe('BMFBOVESPA:WIN1!');
+    expect(tradingViewSymbol('WDO', new Date('2027-03-01T15:00:00Z'))).toBe('BMFBOVESPA:WDO1!');
   });
 });
