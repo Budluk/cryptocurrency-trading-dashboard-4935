@@ -103,6 +103,7 @@ export const B3LiveCharts = () => {
                     symbol={symbol}
                     theme="Dark"
                     locale="pt_BR"
+                    timezone="America/Sao_Paulo"
                     autosize
                     interval={interval}
                     container_id={`tv_b3_${asset}_${interval}`}

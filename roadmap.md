@@ -38,6 +38,7 @@
 - [x] Avaliação demo com custos hipotéticos, queda acumulada e sequência de perdas (testada; leitura real exige login).
 - [x] Painel B3 avisa sinal com mais de 5 min, pregão fechado e falha de atualização.
 - [x] Intermediário Cloudflare aceita apenas origens oficiais do TradingView e alertas B3 válidos (testado).
+- [x] Gráficos ao vivo de WIN e WDO no painel B3 (`B3LiveCharts`): widget TradingView no contrato vigente (contínuo fora da vigência), períodos de 1 a 60 min, horário de Brasília e carregamento só quando o painel abre. Só exibição: não alimenta sinal, risco ou ordem. Publicado em 14/12/2026.
 
 ## Publicação e deploy (06/12/2026)
 - [x] Alterações pendentes do Lovable publicadas pelo botão **Publicar** (ícones demo/conta real na B3 e cripto, avaliação demo com custos hipotéticos, avisos de sinal B3 e chat com fallback em 8 s).
