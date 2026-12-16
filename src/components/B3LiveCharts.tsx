@@ -1,8 +1,8 @@
-import TradingViewWidget from 'react-tradingview-widget';
 import { useEffect, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { B3_ASSETS, activeContract, tradingViewSymbol, type B3Asset } from '@/lib/b3Contracts';
+import { TradingViewWidget } from '@/lib/tradingViewWidget';
 import { ExternalLink } from 'lucide-react';
 
 const INTERVALS = [
@@ -97,7 +97,9 @@ export const B3LiveCharts = () => {
                 className="overflow-hidden rounded-lg border border-border bg-background"
                 style={{ height: 300 }}
               >
-                {visible ? (
+                {!visible ? (
+                  <p className="p-4 text-xs text-muted-foreground">Abra o painel da B3 para carregar o gráfico.</p>
+                ) : TradingViewWidget ? (
                   <TradingViewWidget
                     key={`${asset}-${interval}`}
                     symbol={symbol}
@@ -116,7 +118,9 @@ export const B3LiveCharts = () => {
                     toolbar_bg="#1a1a2e"
                   />
                 ) : (
-                  <p className="p-4 text-xs text-muted-foreground">Abra o painel da B3 para carregar o gráfico.</p>
+                  <p className="p-4 text-xs text-muted-foreground">
+                    Gráfico indisponível neste ambiente. Use o link “Abrir no TradingView” acima.
+                  </p>
                 )}
               </div>
             </div>

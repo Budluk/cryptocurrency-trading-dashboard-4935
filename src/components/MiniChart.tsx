@@ -1,4 +1,4 @@
-import TradingViewWidget from 'react-tradingview-widget';
+import { TradingViewWidget } from '@/lib/tradingViewWidget';
 import { memo } from 'react';
 
 interface MiniChartProps {
@@ -81,7 +81,7 @@ const MiniChart = memo(({
         style={{ height: `${height}px` }} 
         className="w-full rounded-lg overflow-hidden border border-border bg-background"
       >
-        <TradingViewWidget
+        {TradingViewWidget ? <TradingViewWidget
           symbol={tvSymbol}
           theme="Dark"
           locale="pt_BR"
@@ -97,7 +97,7 @@ const MiniChart = memo(({
           withdateranges={false}
           hide_legend={false}
           style="1"
-        />
+        /> : null}
       </div>
     </div>
   );
