@@ -151,6 +151,23 @@ describe('exchange gateway', () => {
     expect(captured).toContain('fapi.binance.com');
   });
 
+  it('mapeia leituras exchange_* para as acoes get_* dos adaptadores', async () => {
+    const urls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return new Response('{}');
+    }) as typeof fetch;
+    const opts = {
+      ...ctx,
+      readEnv: () => undefined,
+      storedCredentials: { key: 'stored-key', secret: 'stored-secret', passphrase: '' },
+    };
+    await handleExchangeAction('exchange_positions', { exchange: 'BINANCE' }, opts);
+    await handleExchangeAction('exchange_ticker', { exchange: 'BINANCE', symbol: 'BTCUSDT' }, opts);
+    expect(urls[0]).toContain('/fapi/v2/positionRisk');
+    expect(urls[1]).toContain('/fapi/v1/ticker/price');
+  });
+
   it('credencial salva não libera ordem real sem a flag de live do servidor', async () => {
     let calls = 0;
     globalThis.fetch = (async () => { calls += 1; return new Response('{}'); }) as typeof fetch;

@@ -41,6 +41,19 @@ const ROUTED_ACTIONS = new Set([
   'exchange_balance', 'exchange_positions', 'exchange_ticker', 'exchange_instruments',
 ]);
 
+// As acoes roteadas usam o prefixo `exchange_*`; os adaptadores REST falam
+// `get_*`. Sem este mapa a leitura real falha com "acao nao suportada".
+const ADAPTER_ACTIONS: Record<string, string> = {
+  exchange_balance: 'get_balance',
+  exchange_positions: 'get_positions',
+  exchange_ticker: 'get_ticker',
+  exchange_instruments: 'get_instruments',
+};
+
+function adapterAction(action: string): string {
+  return ADAPTER_ACTIONS[action] ?? action;
+}
+
 function canonicalArgs(params: ExchangeParams): ExchangeParams {
   const { exchange: _exchange, dry_run: _dryRun, confirm_token: _token, __auth_user_id: _auth, ...args } = params;
   return args;
@@ -177,7 +190,7 @@ export async function handleExchangeAction(
     return simulatedRead(spec, action);
   }
   const result = await sendExchangeRequest({
-    exchange: spec.id, action, params: args, credentials: creds,
+    exchange: spec.id, action: adapterAction(action), params: args, credentials: creds,
   });
   return { exchange: spec.id, action, simulated: false, result };
 }
