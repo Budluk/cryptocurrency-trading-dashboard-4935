@@ -87,3 +87,19 @@ export function isSimulationOnly(id: string): boolean {
   const info = getExchangeInfo(id);
   return !!info && (info.id === 'B3' || !!info.paper);
 }
+
+/**
+ * Corretoras que aceitam chave de API na tela de cadastro (roteador
+ * multi-exchange). Bybit usa o caminho nativo e a B3 só recebe sinais.
+ */
+export const CREDENTIAL_EXCHANGE_IDS = [
+  'BINANCE', 'OKX', 'BITGET', 'KUCOIN', 'GATEIO', 'BINANCE_TESTNET', 'BYBIT_TESTNET',
+] as const;
+
+export function credentialExchanges(): ExchangeInfo[] {
+  return EXCHANGES.filter((exchange) => (CREDENTIAL_EXCHANGE_IDS as readonly string[]).includes(exchange.id));
+}
+
+export function exchangeRequiresPassphrase(info: ExchangeInfo): boolean {
+  return info.credentialNames.some((name) => name.endsWith('_PASSPHRASE'));
+}

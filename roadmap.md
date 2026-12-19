@@ -1,5 +1,13 @@
 # Roadmap
 
+## Tela de APIs das corretoras (17/12/2026)
+- [x] Nova tela **Ajustes → APIs das corretoras** (`ExchangeApiKeysPanel`) para cadastrar/remover chaves de Binance, OKX, Bitget, KuCoin, Gate.io, Binance Testnet e Bybit Testnet, com passphrase para OKX/Bitget/KuCoin; Bybit segue no caminho nativo e a B3 só recebe sinais.
+- [x] Backend na `bybit-trading` (admin + service role): ações `exchange_keys_list`, `exchange_keys_save` e `exchange_keys_delete`; segredo cifrado com AES-GCM (HKDF-SHA256 do `SUPABASE_SERVICE_ROLE_KEY`) e gravado em `public.exchange_credentials` (sem grants para `anon`/`authenticated`). A listagem devolve só dica `••••1234` e datas.
+- [x] Migration `20261217120000_exchange_credentials.sql` aplicada no SQL Editor; Edge Function redeployada pela aba **Code** com o novo `_shared/exchangeKeys.ts`.
+- [x] Roteador multi-exchange usa a credencial salva para leituras reais quando completa (env como fallback); ordens reais continuam exigindo `*_ENABLE_LIVE`, confirmação HMAC e risco, e nenhuma ordem real foi habilitada.
+- [x] Validação em produção: sonda anônima 401, admin lista vazio, salvar/listar/remover credencial de teste sem vazar segredo, validações em português para passphrase ausente, corretora inválida e chave curta. Detalhes em `docs/exchange-api-keys.md`.
+- [ ] Publicar o frontend no Lovable para exibir a tela no app publicado.
+
 ## Status e verificacao (10/12/2026)
 - [x] App publicado validado: login admin, abas, painel B3 com `WINZ26`/`WDOF27`, botoes "Simular entrada" visiveis e desabilitados sem sinal, demo como padrao, zero erros de console e zero funcoes com falha.
 - [x] FreeLLMAPI religado por tunel rapido; diagnostico `provider=freellmapi`, `fallback=false`. A URL e temporaria (procedimento em `docs/freellmapi-tunnel.md`).
@@ -219,3 +227,11 @@
 - [x] App publicado recarregado logado, painel B3 e demo sem erros de console apos as revogacoes.
 - [ ] Avisos restantes: leaked password protection (exige plano Pro) e patch de versao do Postgres (upgrade gerenciado).
 - [x] `Daily Smoke` #23 manual (run 49108193905) verde em 16 s depois das revogacoes: `webhook B3 assinado: ignored`, `place_order: simulado, reason=dry_run`, `bot_errors (24h): 0` e `b3_signals` com 0 linhas.
+
+## Simulacao B3 com resultado, risco e avisos (16/12/2026)
+- [x] Encerrar simulacao B3 com preco de saida: calcula pontos, R$, R:R realizado e resultado (alvo/stop/manual) em `b3SimulationResult` e guarda no historico local (`closeB3Simulation`); "Descartar" continua removendo sem resultado.
+- [x] Estatisticas das simulacoes encerradas no painel: encerradas, acertos/erros, taxa de acerto, resultado liquido, media por trade e R:R medio (`b3SimulationStats`), com aviso de resultado teorico sem custos.
+- [x] Dimensionamento por risco de 0,5% do capital (`b3ContractSizing`): campo de capital no dialogo de confirmacao, teto de 20 contratos e aviso quando o stop passa de 0,5% do preco.
+- [x] Aviso de vencimento do contrato ativo (`contractExpiry`) nos ultimos 3 dias e teste que garante continuidade da agenda de contratos.
+- [x] Aviso de sinal novo utilizavel no painel B3 (toast + bipe opcional que pode ser silenciado), sem depender de e-mail.
+- [ ] SMTP proprio, alerta real do TradingView, Dependabot, 2FA e revisao de contas admin seguem pendentes de acao/credencial do usuario.

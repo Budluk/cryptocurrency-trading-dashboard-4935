@@ -21,6 +21,10 @@ import { handleTradingChat } from "../_shared/tradingChat.ts";
 import { requireAdmin } from "../_shared/requireAdmin.ts";
 import { RISK, BUDGET, checkRiskBudget, riskStatusSnapshot, type RiskBudgetLimits, type RiskBudgetState } from "../_shared/autonomousRisk.ts";
 import { handleExchangeAction } from "../_shared/exchangeGateway.ts";
+import {
+  credentialHint, decryptCredentialPayload, encryptCredentialPayload, isCredentialExchange,
+  validateCredentialInput, type StoredExchangeCredentials,
+} from "../_shared/exchangeKeys.ts";
 // Correção de SL/TP com lado invertido: usa o teto central de 0,5%, não 2%.
 const STOP_FALLBACK = RISK.maxStopPct / 100;
 console.log('[bybit-trading] build v31-multi-exchange');
@@ -30,6 +34,8 @@ const EXCHANGE_ACTIONS = new Set([
   'exchange_ticker', 'exchange_instruments', 'place_order', 'close_position',
   'set_leverage', 'set_trading_stop',
 ]);
+// Credenciais da tela de APIs: sempre no servidor (admin + service_role).
+const EXCHANGE_KEY_ACTIONS = new Set(['exchange_keys_list', 'exchange_keys_save', 'exchange_keys_delete']);
 const RECV_WINDOW = "30000";
 
 // Fail-safe: modo definido no servidor. Sem BYBIT_ENV=live, NUNCA usa a mainnet.
@@ -833,11 +839,102 @@ async function loadRiskStatus(userId: string) {
   });
 }
 
+function credentialServiceClient() {
+  return createClient(
+    Deno.env.get('SUPABASE_URL')!,
+    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
+  );
+}
+
+function credentialSecret(): string {
+  const secret = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
+  if (!secret) throw new Error('Servidor sem segredo de cifra configurado.');
+  return secret;
+}
+
+/** Lista somente metadados (corretora, dica da chave e datas); nunca o segredo. */
+async function listExchangeKeys(userId: string) {
+  const db = credentialServiceClient();
+  const { data, error } = await db.from('exchange_credentials')
+    .select('exchange, key_hint, created_at, updated_at')
+    .eq('user_id', userId)
+    .order('updated_at', { ascending: false });
+  if (error) throw new Error('Não foi possível listar as APIs salvas.');
+  return {
+    keys: (data ?? []).map((row: any) => ({
+      exchange: row.exchange,
+      hint: row.key_hint || '••••',
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    })),
+  };
+}
+
+/** Cifra e grava (ou substitui) a credencial do usuário autenticado. */
+async function saveExchangeKey(userId: string, params: any) {
+  const check = validateCredentialInput(params);
+  if (!check.ok) throw new Error(check.error);
+  const { exchange, apiKey, apiSecret, passphrase } = check.value;
+  const payloadEncrypted = await encryptCredentialPayload({ key: apiKey, secret: apiSecret, passphrase }, credentialSecret());
+  const hint = credentialHint(apiKey);
+  const db = credentialServiceClient();
+  const { error } = await db.from('exchange_credentials').upsert({
+    user_id: userId,
+    exchange,
+    key_hint: hint,
+    payload_encrypted: payloadEncrypted,
+    updated_at: new Date().toISOString(),
+  }, { onConflict: 'user_id,exchange' });
+  if (error) throw new Error('Não foi possível salvar a API. Tente novamente.');
+  return { saved: true, exchange, hint };
+}
+
+async function deleteExchangeKey(userId: string, params: any) {
+  const exchange = params?.exchange;
+  if (!isCredentialExchange(exchange)) {
+    throw new Error('Corretora não suportada para cadastro de API.');
+  }
+  const db = credentialServiceClient();
+  const { error } = await db.from('exchange_credentials')
+    .delete().eq('user_id', userId).eq('exchange', exchange);
+  if (error) throw new Error('Não foi possível remover a API.');
+  return { removed: true, exchange };
+}
+
+async function handleExchangeKeysAction(action: string, userId: string, params: any) {
+  if (!userId || userId === ANON_USER_ID) throw new Error('Sessão inválida.');
+  if (action === 'exchange_keys_list') return await listExchangeKeys(userId);
+  if (action === 'exchange_keys_save') return await saveExchangeKey(userId, params);
+  return await deleteExchangeKey(userId, params);
+}
+
+/** Credencial salva pelo admin; falha em silêncio para o gateway cair no ambiente. */
+async function loadStoredCredential(userId: string, exchange: unknown): Promise<StoredExchangeCredentials | null> {
+  if (!userId || !isCredentialExchange(exchange)) return null;
+  try {
+    const secret = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
+    if (!secret) return null;
+    const db = credentialServiceClient();
+    const { data, error } = await db.from('exchange_credentials')
+      .select('payload_encrypted')
+      .eq('user_id', userId)
+      .eq('exchange', exchange)
+      .maybeSingle();
+    if (error || !data?.payload_encrypted) return null;
+    return await decryptCredentialPayload(String(data.payload_encrypted), secret);
+  } catch {
+    return null;
+  }
+}
+
 async function runAction(action: string, params: any = {}): Promise<any> {
   // Leitura pública do orçamento: ação exchange_* para herdar o usuário do JWT,
   // mas respondida aqui (sem gateway e sem qualquer chamada de ordem).
   if (action === 'exchange_risk_status') {
     return await loadRiskStatus(String(params.__auth_user_id || ANON_USER_ID));
+  }
+  if (EXCHANGE_KEY_ACTIONS.has(action)) {
+    return await handleExchangeKeysAction(action, String(params.__auth_user_id || ANON_USER_ID), params);
   }
   // Somente rotas exchange_* ou uma exchange explícita entram no roteador
   // multi-exchange. Todo o caminho Bybit existente permanece como era.
@@ -851,10 +948,13 @@ async function runAction(action: string, params: any = {}): Promise<any> {
     : undefined;
   const routedParams = riskState ? { ...params, __risk_state: riskState } : params;
   if (EXCHANGE_ACTIONS.has(action) && (action.startsWith('exchange_') || explicitExchange)) {
+    const callerUserId = String(params.__auth_user_id || ANON_USER_ID);
+    const storedCredentials = await loadStoredCredential(callerUserId, params?.exchange);
     return await handleExchangeAction(action, routedParams, {
-      userId: String(params.__auth_user_id || ANON_USER_ID),
+      userId: callerUserId,
       confirmationKey: Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '',
       riskState,
+      storedCredentials,
     });
   }
   switch (action) {

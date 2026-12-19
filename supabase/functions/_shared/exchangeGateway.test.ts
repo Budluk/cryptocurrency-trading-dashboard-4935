@@ -135,4 +135,46 @@ describe('exchange gateway', () => {
     expect(result.simulated).toBe(true);
     expect(result.reason).toBe('dry_run');
   });
+
+  it('credencial salva na tela de APIs libera leitura real sem flag de live', async () => {
+    let captured = '';
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      captured = String(input);
+      return new Response(JSON.stringify({ balances: [] }));
+    }) as typeof fetch;
+    const result = await handleExchangeAction('exchange_balance', { exchange: 'BINANCE' }, {
+      ...ctx,
+      readEnv: () => undefined,
+      storedCredentials: { key: 'stored-key', secret: 'stored-secret', passphrase: '' },
+    });
+    expect(result.simulated).toBe(false);
+    expect(captured).toContain('fapi.binance.com');
+  });
+
+  it('credencial salva não libera ordem real sem a flag de live do servidor', async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => { calls += 1; return new Response('{}'); }) as typeof fetch;
+    const result = await handleExchangeAction('place_order', {
+      exchange: 'BINANCE', dry_run: false, symbol: 'BTCUSDT', side: 'Buy', qty: '0.01',
+    }, {
+      ...ctx,
+      readEnv: () => undefined,
+      storedCredentials: { key: 'stored-key', secret: 'stored-secret', passphrase: '' },
+    });
+    expect(result.simulated).toBe(true);
+    expect(result.reason).toBe('live_not_enabled');
+    expect(calls).toBe(0);
+  });
+
+  it('corretora com passphrase sem passphrase salva continua simulada na leitura', async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => { calls += 1; return new Response('{}'); }) as typeof fetch;
+    const result = await handleExchangeAction('exchange_balance', { exchange: 'OKX' }, {
+      ...ctx,
+      readEnv: () => undefined,
+      storedCredentials: { key: 'stored-key', secret: 'stored-secret', passphrase: '' },
+    });
+    expect(result.simulated).toBe(true);
+    expect(calls).toBe(0);
+  });
 });

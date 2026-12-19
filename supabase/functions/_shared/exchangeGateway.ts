@@ -15,6 +15,7 @@ import {
 import { sendExchangeRequest } from './exchangeAdapters.ts';
 import { checkRiskBudget, clampLeverage, RISK, type RiskBudgetState } from './autonomousRisk.ts';
 import { makeConfirmationToken, matchesConfirmation, verifyConfirmationToken } from './tradingChat.ts';
+import { envWithStoredCredential, hasCompleteStoredCredential, type StoredExchangeCredentials } from './exchangeKeys.ts';
 
 export type ExchangeParams = Record<string, unknown>;
 
@@ -24,6 +25,8 @@ export interface ExchangeContext {
   readEnv?: EnvReader;
   /** Estado de risco do usuário; obrigatório para ordens reais (falha fechada). */
   riskState?: RiskBudgetState;
+  /** Credencial salva pelo admin na tela de APIs (sobrepõe as variáveis de ambiente). */
+  storedCredentials?: StoredExchangeCredentials | null;
 }
 
 const WRITE_TOOLS: Record<string, string> = {
@@ -127,7 +130,9 @@ export async function handleExchangeAction(
   // A Bybit continua no caminho nativo (HMAC v2); o roteador serve apenas
   // às venues adicionadas, para não criar um segundo caminho de ordens reais.
   if (spec.id === 'BYBIT') throw new Error('Use as ações nativas da Bybit');
-  const readEnv = ctx.readEnv;
+  // Credencial salva na tela de APIs tem prioridade sobre o ambiente do
+  // servidor; flags *_ENABLE_LIVE continuam vindo do ambiente.
+  const readEnv: EnvReader = envWithStoredCredential(spec, ctx.storedCredentials, ctx.readEnv);
   const isWrite = action in WRITE_TOOLS;
   const args = canonicalArgs(params);
   const dryRun = params.dry_run !== false;
@@ -162,10 +167,15 @@ export async function handleExchangeAction(
     return { exchange: spec.id, action, simulated: false, result };
   }
 
-  // Leituras: usam a API real somente com credenciais + opt-in; senão simuladas.
+  // Leituras: usam a API real com credenciais + opt-in (ambiente ou chave
+  // salva pelo administrador na tela de APIs); senão ficam simuladas. Ordens
+  // reais continuam exigindo a flag *_ENABLE_LIVE, token confirmado e risco.
   const creds = exchangeCredentials(spec, readEnv);
-  const live = isExchangeLiveEnabled(spec, readEnv) || spec.liveByDefault;
-  if (!live || !creds.key || !creds.secret) return simulatedRead(spec, action);
+  const storedComplete = hasCompleteStoredCredential(spec, ctx.storedCredentials);
+  const live = isExchangeLiveEnabled(spec, readEnv) || spec.liveByDefault || storedComplete;
+  if (!live || !creds.key || !creds.secret || (spec.passphraseEnv && !creds.passphrase)) {
+    return simulatedRead(spec, action);
+  }
   const result = await sendExchangeRequest({
     exchange: spec.id, action, params: args, credentials: creds,
   });

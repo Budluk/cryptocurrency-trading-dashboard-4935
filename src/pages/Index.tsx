@@ -1,6 +1,7 @@
 import { BybitPositionsPanel } from "@/components/BybitPositionsPanel";
 import { ExchangeOverviewPanel } from "@/components/ExchangeOverviewPanel";
 import { B3Panel } from "@/components/B3Panel";
+import { ExchangeApiKeysPanel } from "@/components/ExchangeApiKeysPanel";
 import { DemoEvaluationPanel } from "@/components/DemoEvaluationPanel";
 import { DailyPnLSummary } from "@/components/DailyPnLSummary";
 import { SystemStatusBar } from "@/components/SystemStatusBar";
@@ -95,6 +96,7 @@ const Index = () => (
         </TabsContent>
         <TabsContent value="settings" className="space-y-6">
           <h2 className="text-xl font-semibold">Ajustes</h2>
+          <ExchangeApiKeysPanel />
           <LazyAutoTraderSettings />
           <details className="workspace-disclosure">
             <summary>Aprendizado e perfil<ChevronDown className="disclosure-chevron ml-auto h-4 w-4" aria-hidden="true" /></summary>
