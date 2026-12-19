@@ -120,10 +120,18 @@ para testar o demo.
   **Simular entrada**, habilitado apenas com pregão aberto, contrato vigente,
   sinal com menos de 5 minutos e confiança de 80% ou mais.
 - O diálogo de confirmação exibe entrada, contratos, stop e alvo em pontos e
-  reais, risco, R:R e horário do sinal. Nada é registrado antes de **Confirmar
-  simulação**.
+  reais, risco, R:R e horário do sinal. Os contratos saem do risco de 0,5% do
+  capital informado (teto de 20), com aviso quando o stop passa de 0,5% do
+  preço. Nada é registrado antes de **Confirmar simulação**.
 - A simulação fica só neste navegador (`localStorage`, até 20 registros), não
-  envia ordem, não altera `b3_signals` nem o saldo demo em USDT. **Encerrar
-  simulação** remove o registro sem inventar PnL sem cotação ao vivo.
+  envia ordem, não altera `b3_signals` nem o saldo demo em USDT.
+  **Encerrar com resultado** pede o preço de saída e grava pontos, R$, R:R
+  realizado e se bateu alvo, stop ou saída manual; o painel resume as
+  simulações encerradas (acertos, taxa, líquido, média e R:R médio). O
+  resultado é teórico, sem corretagem, slippage ou IR. **Descartar** remove o
+  registro aberto sem resultado.
+- Sinal novo e utilizável dispara um toast e um bipe curto opcional (pode ser
+  silenciado no cabeçalho do painel). Contratos a até 3 dias do vencimento
+  mostram aviso no cartão.
 - Sinal antigo, de contrato anterior, fora do pregão ou com atualização
   indisponível mantém o botão desabilitado com o motivo exibido.

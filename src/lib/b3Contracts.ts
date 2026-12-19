@@ -37,6 +37,22 @@ export function tradingViewSymbol(asset: B3Asset, now = new Date()): string {
   return `BMFBOVESPA:${contract.slice(0, 3)}${letter}20${year}`;
 }
 
+const DAY_MS = 86_400_000;
+const utcDay = (isoDay: string) => Date.parse(`${isoDay}T00:00:00Z`);
+
+/**
+ * Dias corridos até o último dia de vigência do contrato ativo.
+ * Usa datas BRT para não depender do fuso da máquina.
+ */
+export function contractExpiry(asset: B3Asset, now = new Date()): { symbol: string; daysLeft: number } | null {
+  const symbol = activeContract(asset, now);
+  const entry = B3_CONTRACT_SCHEDULE.find((c) => c.symbol === symbol);
+  if (!symbol || !entry) return null;
+  const daysLeft = Math.round((utcDay(entry.to) - utcDay(brtDate(now))) / DAY_MS);
+  return { symbol, daysLeft };
+}
+
+
 export const assetOf = (symbol: string): B3Asset | null =>
   symbol.toUpperCase().startsWith('WIN') ? 'WIN' : symbol.toUpperCase().startsWith('WDO') ? 'WDO' : null;
 

@@ -1,28 +1,80 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
 import { useToast } from '@/hooks/use-toast';
 import { supabase } from '@/integrations/supabase/client';
 import {
-  B3_ASSETS, B3Asset, activeContract, isB3SessionOpen, pointsAndValue, latestB3PreEntry,
+  B3_ASSETS, B3Asset, activeContract, assetOf, contractExpiry, isB3SessionOpen, pointsAndValue, latestB3PreEntry,
 } from '@/lib/b3Contracts';
 import {
-  addB3Simulation, b3SimulationGate, newSimulationId, readB3Simulations,
-  removeB3Simulation, type B3PaperSimulation, type B3SimulationPreview,
+  B3_MAX_CONTRACTS, addB3Simulation, b3ContractSizing, b3SimulationGate, b3SimulationResult,
+  b3SimulationStats, closeB3Simulation, newSimulationId, readB3Simulations, removeB3Simulation,
+  type B3PaperSimulation, type B3SimulationPreview,
 } from '@/lib/b3Paper';
 import { signalFreshness } from '@/lib/dataFreshness';
 import { B3LiveCharts } from '@/components/B3LiveCharts';
-import { ArrowUpRight, ArrowDownRight, RefreshCw, FlaskConical, Wallet, PlayCircle, X } from 'lucide-react';
+import { ArrowUpRight, ArrowDownRight, RefreshCw, FlaskConical, Wallet, PlayCircle, X, Bell, BellOff } from 'lucide-react';
 
 type Row = { symbol: string; side: string; price: number; confidence: number; stop_loss: number | null; take_profit: number | null; created_at: string; executed: boolean };
 
+const CAPITAL_KEY = 'b3_capital_brl';
+const SOUND_KEY = 'b3_signal_sound';
+const DEFAULT_CAPITAL = 10_000;
+
 const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const time = (s: string) => new Date(s).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+const outcomeLabel: Record<string, string> = { target: 'Alvo', stop: 'Stop', manual: 'Manual' };
+
+const readCapital = () => {
+  try {
+    const value = Number(localStorage.getItem(CAPITAL_KEY));
+    return Number.isFinite(value) && value > 0 ? value : DEFAULT_CAPITAL;
+  } catch {
+    return DEFAULT_CAPITAL;
+  }
+};
+
+const readSound = () => {
+  try {
+    return localStorage.getItem(SOUND_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+};
+
+/** Aceita "162.735,50" ou "162735.5". */
+const parsePrice = (raw: string) => {
+  const normalized = raw.includes(',') ? raw.replace(/\./g, '').replace(',', '.') : raw;
+  const value = Number(normalized);
+  return Number.isFinite(value) && value > 0 ? value : null;
+};
+
+/** Bipe curto e opcional; navegador pode bloquear áudio sem interação. */
+const beep = () => {
+  try {
+    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    const context = new Ctx();
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.type = 'sine';
+    oscillator.frequency.value = 880;
+    gain.gain.value = 0.06;
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.start();
+    oscillator.stop(context.currentTime + 0.18);
+    oscillator.onended = () => void context.close();
+  } catch {
+    // Som é opcional: sem áudio, o toast continua avisando.
+  }
+};
 
 export const B3Panel = () => {
   const { toast } = useToast();
@@ -30,6 +82,10 @@ export const B3Panel = () => {
   // Simulações B3 ficam só neste navegador, separadas do ledger demo em USDT.
   const [simulations, setSimulations] = useState<B3PaperSimulation[]>(() => readB3Simulations());
   const [pending, setPending] = useState<{ asset: B3Asset; preview: B3SimulationPreview } | null>(null);
+  const [closing, setClosing] = useState<{ simulation: B3PaperSimulation; exitPrice: string } | null>(null);
+  const [capital, setCapital] = useState(readCapital);
+  const [soundOn, setSoundOn] = useState(readSound);
+  const notifiedSignal = useRef<string | null>(null);
   // Modo da conta B3 salvo no navegador; a B3 só gera sinais, nunca envia ordens.
   const [b3Demo, setB3Demo] = useState(() => localStorage.getItem('b3_account_mode') !== 'real');
   const changeB3Demo = (demo: boolean) => {
@@ -54,10 +110,53 @@ export const B3Panel = () => {
     retry: false,
   });
 
+  // Avisa (toast + bipe opcional) quando chega um sinal novo e realmente utilizável.
+  useEffect(() => {
+    const newest = data[0];
+    if (!newest) return;
+    const key = `${newest.created_at}|${newest.symbol}|${newest.side}`;
+    if (notifiedSignal.current === null) {
+      notifiedSignal.current = key; // primeira carga não é "sinal novo"
+      return;
+    }
+    if (notifiedSignal.current === key) return;
+    notifiedSignal.current = key;
+
+    const asset = assetOf(newest.symbol);
+    if (!asset) return;
+    const usable = newest.executed === false
+      && newest.confidence >= 80
+      && newest.symbol === activeContract(asset)
+      && signalFreshness(newest.created_at, Date.now()) === 'recent'
+      && isB3SessionOpen();
+    if (!usable) return;
+
+    toast({
+      title: `Novo sinal · ${B3_ASSETS[asset].name}`,
+      description: `${newest.symbol} · ${newest.side === 'BUY' ? 'compra' : 'venda'} a ${newest.price.toLocaleString('pt-BR')} · ${newest.confidence}% de confiança`,
+    });
+    if (soundOn) beep();
+  }, [data, soundOn, toast]);
+
+  const toggleSound = () => {
+    const next = !soundOn;
+    setSoundOn(next);
+    try { localStorage.setItem(SOUND_KEY, next ? 'on' : 'off'); } catch { /* sem storage, sem persistência */ }
+  };
+
+  const changeCapital = (value: string) => {
+    const parsed = parsePrice(value);
+    if (parsed == null) return;
+    setCapital(parsed);
+    try { localStorage.setItem(CAPITAL_KEY, String(parsed)); } catch { /* sem storage, sem persistência */ }
+  };
+
   const confirmSimulation = () => {
     const selected = pending;
     if (!selected) return;
     const { preview } = selected;
+    const sizing = b3ContractSizing(selected.asset, preview.entryPrice, preview.stopLoss, capital);
+    const contracts = sizing?.contracts ?? 1;
     const simulation: B3PaperSimulation = {
       id: newSimulationId(),
       asset: selected.asset,
@@ -67,7 +166,7 @@ export const B3Panel = () => {
       stopLoss: preview.stopLoss,
       takeProfit: preview.takeProfit,
       confidence: preview.confidence,
-      contracts: preview.contracts,
+      contracts,
       openedAt: new Date().toISOString(),
       signalAt: preview.signalAt,
     };
@@ -75,13 +174,33 @@ export const B3Panel = () => {
     setPending(null);
     toast({
       title: 'Simulação registrada',
-      description: `${preview.symbol} ${preview.side === 'BUY' ? 'compra' : 'venda'} a ${preview.entryPrice.toLocaleString('pt-BR')} · paper, sem ordem real.`,
+      description: `${preview.symbol} ${preview.side === 'BUY' ? 'compra' : 'venda'} a ${preview.entryPrice.toLocaleString('pt-BR')} · ${contracts} contrato${contracts > 1 ? 's' : ''} · paper, sem ordem real.`,
     });
   };
 
-  const endSimulation = (id: string) => {
+  const discardSimulation = (id: string) => {
     setSimulations(removeB3Simulation(id));
-    toast({ title: 'Simulação encerrada', description: 'Registro local removido. Nenhuma ordem foi enviada.' });
+    toast({ title: 'Simulação descartada', description: 'Registro local removido sem resultado. Nenhuma ordem foi enviada.' });
+  };
+
+  const confirmClose = () => {
+    if (!closing) return;
+    const exitPrice = parsePrice(closing.exitPrice);
+    if (exitPrice == null) {
+      toast({ title: 'Preço inválido', description: 'Informe o preço de saída em reais para encerrar a simulação.', variant: 'destructive' });
+      return;
+    }
+    const result = b3SimulationResult(closing.simulation, exitPrice);
+    if (!result) {
+      toast({ title: 'Não foi possível calcular', description: 'Confira o preço de saída e tente de novo.', variant: 'destructive' });
+      return;
+    }
+    setSimulations(closeB3Simulation(closing.simulation.id, exitPrice));
+    setClosing(null);
+    toast({
+      title: `Simulação encerrada · ${outcomeLabel[result.outcome]}`,
+      description: `${result.points.toLocaleString('pt-BR')} pts · ${brl(result.brl)} · paper, sem ordem real.`,
+    });
   };
 
   const card = (asset: B3Asset) => {
@@ -92,7 +211,8 @@ export const B3Panel = () => {
     const tp = last?.take_profit != null ? pointsAndValue(asset, last.price, last.take_profit) : null;
     const gate = b3SimulationGate(asset, last, new Date(now), { unavailable: Boolean(error) });
     const gateReason = 'reason' in gate ? gate.reason : null;
-    const openSimulation = [...simulations].reverse().find((simulation) => simulation.asset === asset);
+    const openSimulation = [...simulations].reverse().find((simulation) => simulation.asset === asset && !simulation.closedAt);
+    const expiry = contractExpiry(asset, new Date(now));
     return (
       <div key={asset} aria-label={`Sinal pré-entrada ${info.name}`} className="rounded-lg border border-border p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
@@ -102,6 +222,11 @@ export const B3Panel = () => {
           </div>
           <Badge variant="outline" className="shrink-0">Sem execução</Badge>
         </div>
+        {expiry && expiry.daysLeft <= 3 && (
+          <p className={`text-xs ${expiry.daysLeft <= 1 ? 'text-warning' : 'text-muted-foreground'}`} role="status">
+            {expiry.daysLeft === 0 ? 'Último dia deste contrato.' : `Contrato vence em ${expiry.daysLeft} dia${expiry.daysLeft > 1 ? 's' : ''}.`}
+          </p>
+        )}
         {last && (freshness !== 'recent' || !open || error) && <p role="status" className="text-xs text-warning">
           {error ? 'Atualização indisponível — mostrando o último sinal recebido.' : !open ? 'Pregão fechado — sinal histórico, não é uma entrada atual.' : freshness === 'invalid' ? 'Horário do sinal inválido — não use como entrada atual.' : 'Sinal com mais de 5 minutos — preço antigo, não use como entrada atual.'}
         </p>}
@@ -136,29 +261,47 @@ export const B3Panel = () => {
         </Button>
         {gateReason ? <p className="text-xs text-muted-foreground">{gateReason}</p> : null}
         {openSimulation && (
-          <div className="space-y-1 rounded-md border border-primary/30 bg-primary/5 p-2 text-xs" aria-label={`Simulação aberta ${info.name}`}>
+          <div className="space-y-2 rounded-md border border-primary/30 bg-primary/5 p-2 text-xs" aria-label={`Simulação aberta ${info.name}`}>
             <p className="font-medium">
-              Simulação aberta · {openSimulation.side === 'BUY' ? 'Compra' : 'Venda'} · {openSimulation.contracts} contrato
+              Simulação aberta · {openSimulation.side === 'BUY' ? 'Compra' : 'Venda'} · {openSimulation.contracts} contrato{openSimulation.contracts > 1 ? 's' : ''}
             </p>
             <p className="text-muted-foreground">
               Entrada {openSimulation.entryPrice.toLocaleString('pt-BR')} · {time(openSimulation.openedAt)} · paper
             </p>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2"
-              onClick={() => endSimulation(openSimulation.id)}
-              aria-label={`Encerrar simulação ${info.name}`}
-            >
-              <X aria-hidden="true" className="mr-1 h-3 w-3" />Encerrar simulação
-            </Button>
+            <div className="flex flex-wrap gap-1">
+              <Button
+                type="button"
+                size="sm"
+                className="h-7 px-2"
+                onClick={() => setClosing({ simulation: openSimulation, exitPrice: String(openSimulation.entryPrice) })}
+                aria-label={`Encerrar simulação ${info.name} com resultado`}
+              >
+                Encerrar com resultado
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2"
+                onClick={() => discardSimulation(openSimulation.id)}
+                aria-label={`Descartar simulação ${info.name}`}
+              >
+                <X aria-hidden="true" className="mr-1 h-3 w-3" />Descartar
+              </Button>
+            </div>
           </div>
         )}
         <p className="text-xs text-muted-foreground">1 ponto = {brl(info.pointValue)} por contrato</p>
       </div>
     );
   };
+
+  const stats = b3SimulationStats(simulations);
+  const closedSimulations = simulations.filter((simulation) => simulation.closedAt).reverse().slice(0, 5);
+  const pendingSizing = pending ? b3ContractSizing(pending.asset, pending.preview.entryPrice, pending.preview.stopLoss, capital) : null;
+  const pendingRisk = pendingSizing?.riskPerContractBrl != null ? pendingSizing.riskPerContractBrl * pendingSizing.contracts : null;
+  const closeExit = closing ? parsePrice(closing.exitPrice) : null;
+  const closeResult = closing && closeExit != null ? b3SimulationResult(closing.simulation, closeExit) : null;
 
   return (
     <Card aria-label="Mini índice e mini dólar" className="workspace-card">
@@ -167,6 +310,16 @@ export const B3Panel = () => {
         <div className="flex items-center gap-2">
           <Badge variant="outline">{open ? 'Pregão aberto' : 'Pregão fechado'} · 09:00–17:50</Badge>
           <Badge variant={b3Demo ? 'outline' : 'destructive'}>{b3Demo ? 'Demo' : 'Conta real'}</Badge>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={soundOn ? 'Silenciar aviso de sinal' : 'Ativar aviso sonoro de sinal'}
+            aria-pressed={soundOn}
+            title={soundOn ? 'Silenciar aviso sonoro' : 'Ativar aviso sonoro'}
+            onClick={toggleSound}
+          >
+            {soundOn ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4 text-muted-foreground" />}
+          </Button>
           <Button
             variant="outline"
             size="icon"
@@ -185,6 +338,30 @@ export const B3Panel = () => {
           <Button variant="ghost" size="sm" disabled={isFetching} onClick={() => void refetch()}><RefreshCw aria-hidden="true" className={`mr-2 h-4 w-4 ${isFetching ? 'animate-spin' : ''}`} />Atualizar sinais</Button>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">{card('WIN')}{card('WDO')}</div>
+        {stats.closed > 0 && (
+          <section aria-label="Resultado das simulações paper" className="space-y-2 rounded-lg border border-border p-4">
+            <h3 className="text-sm font-semibold">Resultado das simulações</h3>
+            <dl className="grid grid-cols-2 gap-2 text-sm tabular-nums sm:grid-cols-3">
+              <div><dt className="text-xs text-muted-foreground">Encerradas</dt><dd>{stats.closed}</dd></div>
+              <div><dt className="text-xs text-muted-foreground">Acertos / erros</dt><dd>{stats.wins} / {stats.losses}</dd></div>
+              <div><dt className="text-xs text-muted-foreground">Taxa de acerto</dt><dd>{stats.winRate != null ? `${(stats.winRate * 100).toLocaleString('pt-BR', { maximumFractionDigits: 0 })}%` : '—'}</dd></div>
+              <div><dt className="text-xs text-muted-foreground">Resultado líquido</dt><dd className={stats.netBrl > 0 ? 'text-success' : stats.netBrl < 0 ? 'text-destructive' : ''}>{brl(stats.netBrl)}</dd></div>
+              <div><dt className="text-xs text-muted-foreground">Média por trade</dt><dd>{stats.avgBrl != null ? brl(stats.avgBrl) : '—'}</dd></div>
+              <div><dt className="text-xs text-muted-foreground">R:R médio</dt><dd>{stats.avgRr != null ? `1 : ${stats.avgRr.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}` : '—'}</dd></div>
+            </dl>
+            <ul className="divide-y divide-border text-xs tabular-nums">
+              {closedSimulations.map((simulation) => (
+                <li key={simulation.id} className="flex flex-wrap justify-between gap-2 py-2">
+                  <span>{simulation.symbol} · {simulation.side === 'BUY' ? 'Compra' : 'Venda'} · {outcomeLabel[simulation.outcome ?? 'manual']}</span>
+                  <span className={simulation.resultBrl != null && simulation.resultBrl > 0 ? 'text-success' : simulation.resultBrl != null && simulation.resultBrl < 0 ? 'text-destructive' : 'text-muted-foreground'}>
+                    {simulation.entryPrice.toLocaleString('pt-BR')} → {(simulation.exitPrice ?? 0).toLocaleString('pt-BR')} · {brl(simulation.resultBrl ?? 0)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="text-xs text-muted-foreground">Resultado teórico, sem corretagem, slippage ou IR. Registro local neste navegador.</p>
+          </section>
+        )}
         <p className="text-xs text-muted-foreground">“Simular entrada” abre a confirmação com entrada, stop, alvo e risco. A simulação fica só neste navegador e não envia ordem à corretora.</p>
         {isLoading && <p className="text-sm text-muted-foreground">Carregando sinais…</p>}
         {error && <p role="alert" className="text-sm text-warning">Não foi possível atualizar os sinais. Confira sua conexão e o acesso de administrador; dados anteriores podem estar desatualizados.</p>}
@@ -233,13 +410,43 @@ export const B3Panel = () => {
               </p>
               <dl className="grid grid-cols-2 gap-2 tabular-nums">
                 <dt className="text-muted-foreground">Entrada</dt><dd className="text-right">{pending.preview.entryPrice.toLocaleString('pt-BR')}</dd>
-                <dt className="text-muted-foreground">Contratos</dt><dd className="text-right">{pending.preview.contracts}</dd>
+                <dt className="text-muted-foreground">Contratos</dt><dd className="text-right">{pendingSizing?.contracts ?? 1}</dd>
                 <dt className="text-muted-foreground">Stop</dt><dd className="text-right">{pending.preview.stop ? `${pending.preview.stop.points.toLocaleString('pt-BR')} pts · ${brl(pending.preview.riskBrl ?? 0)}` : '—'}</dd>
                 <dt className="text-muted-foreground">Alvo</dt><dd className="text-right">{pending.preview.target ? `${pending.preview.target.points.toLocaleString('pt-BR')} pts · ${brl(pending.preview.rewardBrl ?? 0)}` : '—'}</dd>
                 <dt className="text-muted-foreground">Risco : retorno</dt><dd className="text-right">{pending.preview.rr ? `1 : ${pending.preview.rr.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}` : '—'}</dd>
                 <dt className="text-muted-foreground">Confiança</dt><dd className="text-right">{pending.preview.confidence}%</dd>
                 <dt className="text-muted-foreground">Sinal recebido</dt><dd className="text-right">{time(pending.preview.signalAt)}</dd>
               </dl>
+              {pendingSizing && (
+                <div className="space-y-2 rounded-md border border-border p-2 text-xs">
+                  <label className="flex items-center justify-between gap-2 text-muted-foreground">
+                    Capital para o risco de 0,5%
+                    <Input
+                      type="number"
+                      min={0}
+                      step={100}
+                      value={capital}
+                      onChange={(event) => changeCapital(event.target.value)}
+                      className="h-8 w-32 text-right"
+                      aria-label="Capital em reais para dimensionar o risco"
+                    />
+                  </label>
+                  <p>
+                    Risco por contrato: {pendingSizing.riskPerContractBrl != null ? brl(pendingSizing.riskPerContractBrl) : '—'}
+                    {' · '}orçamento do trade: {brl(pendingSizing.riskBudgetBrl)}
+                    {pendingRisk != null && capital > 0 ? ` · risco total: ${brl(pendingRisk)} (${((pendingRisk / capital) * 100).toLocaleString('pt-BR', { maximumFractionDigits: 2 })}% do capital)` : ''}
+                  </p>
+                  {pendingSizing.stopTooWide && (
+                    <p className="text-warning">Stop acima de 0,5% do preço — a regra de risco pede revisão antes de confirmar.</p>
+                  )}
+                  {pendingSizing.capped && (
+                    <p className="text-warning">Teto de {B3_MAX_CONTRACTS} contratos atingido; o risco fica abaixo do orçamento.</p>
+                  )}
+                  {!pendingSizing.stopTooWide && !pendingSizing.capped && pendingSizing.riskPerContractBrl == null && (
+                    <p className="text-muted-foreground">Sem stop no sinal: 1 contrato, sem dimensionamento por risco.</p>
+                  )}
+                </div>
+              )}
               <p className="rounded-md border border-warning/30 bg-warning/10 p-2 text-xs text-warning">
                 Nenhuma ordem é enviada à corretora. A simulação fica apenas neste navegador e não altera o saldo demo em USDT.
               </p>
@@ -248,6 +455,53 @@ export const B3Panel = () => {
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setPending(null)}>Cancelar</Button>
             <Button type="button" onClick={confirmSimulation}>Confirmar simulação</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(closing)} onOpenChange={(isOpen) => { if (!isOpen) setClosing(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Encerrar simulação</DialogTitle>
+            <DialogDescription>
+              Informe o preço de saída. O resultado é teórico e fica registrado apenas neste navegador.
+            </DialogDescription>
+          </DialogHeader>
+          {closing && (
+            <div className="space-y-3 text-sm">
+              <p className="font-medium">
+                {closing.simulation.symbol} · {closing.simulation.side === 'BUY' ? 'Compra' : 'Venda'} · {closing.simulation.contracts} contrato{closing.simulation.contracts > 1 ? 's' : ''}
+              </p>
+              <dl className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+                <dt className="text-muted-foreground">Entrada</dt><dd className="text-right">{closing.simulation.entryPrice.toLocaleString('pt-BR')}</dd>
+                <dt className="text-muted-foreground">Stop</dt><dd className="text-right">{closing.simulation.stopLoss != null ? closing.simulation.stopLoss.toLocaleString('pt-BR') : '—'}</dd>
+                <dt className="text-muted-foreground">Alvo</dt><dd className="text-right">{closing.simulation.takeProfit != null ? closing.simulation.takeProfit.toLocaleString('pt-BR') : '—'}</dd>
+              </dl>
+              <label className="flex items-center justify-between gap-2 text-sm">
+                Preço de saída
+                <Input
+                  type="text"
+                  inputMode="decimal"
+                  value={closing.exitPrice}
+                  onChange={(event) => setClosing({ ...closing, exitPrice: event.target.value })}
+                  className="h-8 w-36 text-right tabular-nums"
+                  aria-label="Preço de saída da simulação"
+                  autoFocus
+                />
+              </label>
+              {closeResult ? (
+                <p className={`rounded-md border p-2 text-xs ${closeResult.brl > 0 ? 'border-success/30 bg-success/10 text-success' : closeResult.brl < 0 ? 'border-destructive/30 bg-destructive/10 text-destructive' : 'border-border bg-muted text-muted-foreground'}`}>
+                  {outcomeLabel[closeResult.outcome]} · {closeResult.points.toLocaleString('pt-BR')} pts · {brl(closeResult.brl)}
+                  {closeResult.rr != null ? ` · R:R ${closeResult.rr.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}` : ''}
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground">Informe um preço válido para ver o resultado.</p>
+              )}
+            </div>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setClosing(null)}>Cancelar</Button>
+            <Button type="button" onClick={confirmClose} disabled={!closeResult}>Confirmar resultado</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

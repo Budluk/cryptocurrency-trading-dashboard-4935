@@ -6,7 +6,7 @@
  * registro fica apenas neste navegador, separado do ledger demo em USDT.
  */
 
-import { B3Asset, activeContract, isB3SessionOpen, pointsAndValue } from './b3Contracts';
+import { B3_ASSETS, B3Asset, activeContract, isB3SessionOpen, pointsAndValue } from './b3Contracts';
 import { signalFreshness } from './dataFreshness';
 
 export const B3_PAPER_STORAGE_KEY = 'b3-paper-simulations';
@@ -35,7 +35,35 @@ export type B3PaperSimulation = {
   contracts: number;
   openedAt: string;
   signalAt: string;
+  /** Preenchido só quando a simulação é encerrada com um preço de saída. */
+  closedAt?: string;
+  exitPrice?: number;
+  outcome?: B3SimulationOutcome;
+  resultPoints?: number;
+  resultBrl?: number;
 };
+
+export type B3SimulationOutcome = 'target' | 'stop' | 'manual';
+
+export type B3SimulationResult = {
+  points: number;
+  brl: number;
+  riskBrl: number | null;
+  rr: number | null;
+  outcome: B3SimulationOutcome;
+};
+
+export type B3SimulationStats = {
+  closed: number;
+  wins: number;
+  losses: number;
+  breakEven: number;
+  winRate: number | null;
+  netBrl: number;
+  avgBrl: number | null;
+  avgRr: number | null;
+};
+
 
 export type B3SimulationPreview = {
   asset: B3Asset;
@@ -143,6 +171,7 @@ export function b3SimulationGate(
 const validStored = (row: unknown): row is B3PaperSimulation => {
   if (!row || typeof row !== 'object') return false;
   const r = row as Record<string, unknown>;
+  const optionalNumber = (value: unknown) => value === undefined || (typeof value === 'number' && Number.isFinite(value));
   return (
     typeof r.id === 'string' &&
     (r.asset === 'WIN' || r.asset === 'WDO') &&
@@ -154,9 +183,142 @@ const validStored = (row: unknown): row is B3PaperSimulation => {
     typeof r.openedAt === 'string' &&
     typeof r.signalAt === 'string' &&
     (r.stopLoss === null || typeof r.stopLoss === 'number') &&
-    (r.takeProfit === null || typeof r.takeProfit === 'number')
+    (r.takeProfit === null || typeof r.takeProfit === 'number') &&
+    (r.closedAt === undefined || typeof r.closedAt === 'string') &&
+    optionalNumber(r.exitPrice) &&
+    optionalNumber(r.resultPoints) &&
+    optionalNumber(r.resultBrl) &&
+    (r.outcome === undefined || r.outcome === 'target' || r.outcome === 'stop' || r.outcome === 'manual')
   );
 };
+
+/** 0,5% do capital por trade e stop máximo de 0,5% do preço (regra do app). */
+export const B3_RISK_PER_TRADE = 0.005;
+export const B3_MAX_STOP_PCT = 0.005;
+export const B3_MAX_CONTRACTS = 20;
+
+export type B3ContractSizing = {
+  riskBudgetBrl: number;
+  riskPerContractBrl: number | null;
+  contracts: number;
+  capped: boolean;
+  stopPct: number | null;
+  stopTooWide: boolean;
+};
+
+/**
+ * Contratos que cabem no orçamento de risco (0,5% do capital), arredondando
+ * para baixo e garantindo pelo menos 1. Sem stop, mantém 1 contrato.
+ */
+export function b3ContractSizing(
+  asset: B3Asset,
+  entryPrice: number,
+  stopLoss: number | null,
+  capital: number,
+): B3ContractSizing | null {
+  if (!isValidPrice(entryPrice) || !Number.isFinite(capital) || capital <= 0) return null;
+  const riskBudgetBrl = capital * B3_RISK_PER_TRADE;
+  const stopPct = stopLoss != null ? Math.abs(entryPrice - stopLoss) / entryPrice : null;
+
+  if (stopLoss == null) {
+    return { riskBudgetBrl, riskPerContractBrl: null, contracts: 1, capped: false, stopPct, stopTooWide: false };
+  }
+
+  const riskPerContractBrl = Math.abs(entryPrice - stopLoss) * B3_ASSETS[asset].pointValue;
+  if (!(riskPerContractBrl > 0)) return null;
+
+  const raw = Math.floor(riskBudgetBrl / riskPerContractBrl);
+  const contracts = Math.min(Math.max(1, raw), B3_MAX_CONTRACTS);
+  return {
+    riskBudgetBrl,
+    riskPerContractBrl,
+    contracts,
+    capped: raw > B3_MAX_CONTRACTS,
+    stopPct,
+    stopTooWide: (stopPct ?? 0) > B3_MAX_STOP_PCT,
+  };
+}
+
+const round2 = (value: number) => Math.round(value * 100) / 100;
+
+/**
+ * Resultado de fechar a simulação no preço informado, em pontos e reais.
+ * Stop tem prioridade sobre alvo quando os dois são atingidos.
+ */
+export function b3SimulationResult(
+  simulation: Pick<B3PaperSimulation, 'asset' | 'side' | 'entryPrice' | 'contracts' | 'stopLoss' | 'takeProfit'>,
+  exitPrice: number,
+): B3SimulationResult | null {
+  if (!isValidPrice(exitPrice) || !isValidPrice(simulation.entryPrice)) return null;
+  const direction = simulation.side === 'BUY' ? 1 : -1;
+  const points = (exitPrice - simulation.entryPrice) * direction;
+  const brl = points * B3_ASSETS[simulation.asset].pointValue * simulation.contracts;
+  const riskBrl = simulation.stopLoss != null
+    ? Math.abs(simulation.entryPrice - simulation.stopLoss) * B3_ASSETS[simulation.asset].pointValue * simulation.contracts
+    : null;
+  const rr = riskBrl && riskBrl > 0 ? brl / riskBrl : null;
+
+  const hitStop = simulation.stopLoss != null &&
+    (simulation.side === 'BUY' ? exitPrice <= simulation.stopLoss : exitPrice >= simulation.stopLoss);
+  const hitTarget = simulation.takeProfit != null &&
+    (simulation.side === 'BUY' ? exitPrice >= simulation.takeProfit : exitPrice <= simulation.takeProfit);
+
+  return {
+    points: round2(points),
+    brl: round2(brl),
+    riskBrl: riskBrl != null ? round2(riskBrl) : null,
+    rr: rr != null ? round2(rr) : null,
+    outcome: hitStop ? 'stop' : hitTarget ? 'target' : 'manual',
+  };
+}
+
+/** Encerra a simulação com resultado; simulação já encerrada ou preço inválido não muda nada. */
+export function closeB3Simulation(
+  id: string,
+  exitPrice: number,
+  storage?: Pick<Storage, 'getItem' | 'setItem'>,
+  now = new Date(),
+): B3PaperSimulation[] {
+  const simulations = readB3Simulations(storage);
+  const target = simulations.find((simulation) => simulation.id === id);
+  if (!target || target.closedAt) return simulations;
+
+  const result = b3SimulationResult(target, exitPrice);
+  if (!result) return simulations;
+
+  const next = simulations.map((simulation) => simulation.id === id ? {
+    ...simulation,
+    closedAt: now.toISOString(),
+    exitPrice,
+    outcome: result.outcome,
+    resultPoints: result.points,
+    resultBrl: result.brl,
+  } : simulation);
+  writeB3Simulations(next, storage ?? safeStorage());
+  return next;
+}
+
+/** Estatísticas das simulações encerradas (paper, sem custos de corretagem). */
+export function b3SimulationStats(simulations: B3PaperSimulation[]): B3SimulationStats {
+  const closed = simulations.filter((simulation) => typeof simulation.resultBrl === 'number');
+  const results = closed.map((simulation) => simulation.resultBrl as number);
+  const wins = results.filter((value) => value > 0).length;
+  const losses = results.filter((value) => value < 0).length;
+  const netBrl = results.reduce((total, value) => total + value, 0);
+  const rrs = closed
+    .map((simulation) => b3SimulationResult(simulation, simulation.exitPrice as number)?.rr)
+    .filter((value): value is number => typeof value === 'number');
+  return {
+    closed: closed.length,
+    wins,
+    losses,
+    breakEven: closed.length - wins - losses,
+    winRate: closed.length > 0 ? wins / closed.length : null,
+    netBrl: round2(netBrl),
+    avgBrl: closed.length > 0 ? round2(netBrl / closed.length) : null,
+    avgRr: rrs.length > 0 ? round2(rrs.reduce((total, value) => total + value, 0) / rrs.length) : null,
+  };
+}
 
 /** Lê as simulações locais; um JSON inválido nunca derruba o painel. */
 export function readB3Simulations(storage: Pick<Storage, 'getItem'> | undefined = safeStorage()): B3PaperSimulation[] {
