@@ -56,6 +56,11 @@ servidor; a B3 só recebe sinais e não aceita chave nesta tela.
     segredo na listagem; remover em seguida → lista vazia;
   - OKX sem passphrase, corretora não suportada (`B3`) e chave curta retornam
     mensagens em português sem gravar nada.
+- Frontend publicado no Lovable em 19/12/2026 (bundle `index-D1j9sEc4.js`) e
+  validado logado no app publicado: OKX mostra o campo de passphrase e bloqueia
+  o envio sem ela; salvar `BINANCE` de teste exibe `••••9876` na lista e limpa os
+  campos, sem chave/segredo no DOM ou em `localStorage`; remover apaga e a lista
+  volta ao estado vazio. Typecheck, lint, build local e 33 testes Vitest verdes.
 
 ## Cuidados
 

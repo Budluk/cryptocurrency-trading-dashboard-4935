@@ -6,7 +6,7 @@
 - [x] Migration `20261217120000_exchange_credentials.sql` aplicada no SQL Editor; Edge Function redeployada pela aba **Code** com o novo `_shared/exchangeKeys.ts`.
 - [x] Roteador multi-exchange usa a credencial salva para leituras reais quando completa (env como fallback); ordens reais continuam exigindo `*_ENABLE_LIVE`, confirmação HMAC e risco, e nenhuma ordem real foi habilitada.
 - [x] Validação em produção: sonda anônima 401, admin lista vazio, salvar/listar/remover credencial de teste sem vazar segredo, validações em português para passphrase ausente, corretora inválida e chave curta. Detalhes em `docs/exchange-api-keys.md`.
-- [ ] Publicar o frontend no Lovable para exibir a tela no app publicado.
+- [x] Frontend publicado no Lovable em 19/12/2026 (bundle `index-D1j9sEc4.js`) e validado logado no app publicado: OKX exibe o campo de passphrase e bloqueia o envio sem ela; salvar Binance de teste mostra `••••9876` sem vazar chave/segredo no DOM ou `localStorage`; remover apaga e a lista fica vazia. Build local, typecheck, lint e 33 testes Vitest verdes (3 arquivos). Nenhuma ordem real executada.
 
 ## Status e verificacao (10/12/2026)
 - [x] App publicado validado: login admin, abas, painel B3 com `WINZ26`/`WDOF27`, botoes "Simular entrada" visiveis e desabilitados sem sinal, demo como padrao, zero erros de console e zero funcoes com falha.
