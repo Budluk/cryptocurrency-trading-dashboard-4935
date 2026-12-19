@@ -70,3 +70,20 @@ servidor; a B3 só recebe sinais e não aceita chave nesta tela.
   servidor.
 - Testes: `src/lib/exchangeKeys.test.ts` (Vitest) e os casos de credencial salva
   em `supabase/functions/_shared/exchangeGateway.test.ts` (Bun/CI).
+
+## Correção de leitura real (19/12/2026)
+
+- As ações roteadas `exchange_balance`, `exchange_positions`, `exchange_ticker` e
+  `exchange_instruments` chegavam aos adaptadores com o nome `exchange_*`, mas os
+  adaptadores respondem por `get_balance`, `get_positions`, `get_ticker` e
+  `get_instruments`. Toda leitura real de venue que nao seja Bybit falhava com "Ação
+  exchange_balance não suportada por BINANCE".
+- `exchangeGateway.ts` ganhou o mapa `ADAPTER_ACTIONS`/`adapterAction()`; a
+  `bybit-trading` foi redeployada pela aba **Code** em 19/12/2026 e a leitura da
+  Binance passou a alcançar `fapi.binance.com`.
+- Com a chave real cadastrada, a Binance respondeu
+  `401 {"code":-2015,"msg":"Invalid API-key, IP, or permissions for action"}`:
+  conferir na Binance se a chave é HMAC, se está com **Enable Futures** e se o
+  acesso por IP está irrestrito (ou com os IPs de saída do Supabase liberados).
+- O painel principal (saldo/posições) continua lendo apenas a Bybit; a chave da
+  Binance alimenta o roteador multi-exchange, não um card novo no dashboard.
