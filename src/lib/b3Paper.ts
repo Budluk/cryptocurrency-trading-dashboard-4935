@@ -25,6 +25,10 @@ export type B3SignalLike = {
 
 export type B3PaperSimulation = {
   id: string;
+  /** Sinal do Supabase que originou a simulacao (quando disponivel). */
+  signalId?: string;
+  /** Verdadeiro quando o registro existe em b3_paper_trades (na conta do usuario). */
+  savedToAccount?: boolean;
   asset: B3Asset;
   symbol: string;
   side: 'BUY' | 'SELL';
@@ -174,6 +178,8 @@ const validStored = (row: unknown): row is B3PaperSimulation => {
   const optionalNumber = (value: unknown) => value === undefined || (typeof value === 'number' && Number.isFinite(value));
   return (
     typeof r.id === 'string' &&
+    (r.signalId === undefined || typeof r.signalId === 'string') &&
+    (r.savedToAccount === undefined || typeof r.savedToAccount === 'boolean') &&
     (r.asset === 'WIN' || r.asset === 'WDO') &&
     typeof r.symbol === 'string' &&
     (r.side === 'BUY' || r.side === 'SELL') &&

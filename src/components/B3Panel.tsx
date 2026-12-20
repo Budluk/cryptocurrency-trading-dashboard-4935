@@ -13,15 +13,18 @@ import {
   B3_ASSETS, B3Asset, activeContract, assetOf, contractExpiry, isB3SessionOpen, pointsAndValue, latestB3PreEntry,
 } from '@/lib/b3Contracts';
 import {
-  B3_MAX_CONTRACTS, addB3Simulation, b3ContractSizing, b3SimulationGate, b3SimulationResult,
-  b3SimulationStats, closeB3Simulation, newSimulationId, readB3Simulations, removeB3Simulation,
+  B3_MAX_CONTRACTS, b3ContractSizing, b3SimulationGate, b3SimulationResult,
+  b3SimulationStats, newSimulationId, readB3Simulations, writeB3Simulations,
   type B3PaperSimulation, type B3SimulationPreview,
 } from '@/lib/b3Paper';
+import {
+  claimB3Signal, closeB3PaperTrade, deleteB3PaperTrade, insertB3PaperTrade, listB3PaperTrades,
+} from '@/lib/b3PaperRemote';
 import { signalFreshness } from '@/lib/dataFreshness';
 import { B3LiveCharts } from '@/components/B3LiveCharts';
 import { ArrowUpRight, ArrowDownRight, RefreshCw, FlaskConical, Wallet, PlayCircle, X, Bell, BellOff } from 'lucide-react';
 
-type Row = { symbol: string; side: string; price: number; confidence: number; stop_loss: number | null; take_profit: number | null; created_at: string; executed: boolean };
+type Row = { id: string; symbol: string; side: string; price: number; confidence: number; stop_loss: number | null; take_profit: number | null; created_at: string; executed: boolean };
 
 const CAPITAL_KEY = 'b3_capital_brl';
 const SOUND_KEY = 'b3_signal_sound';
@@ -79,10 +82,11 @@ const beep = () => {
 export const B3Panel = () => {
   const { toast } = useToast();
   const [now, setNow] = useState(() => Date.now());
-  // Simulações B3 ficam só neste navegador, separadas do ledger demo em USDT.
+  // Simulações B3 ficam na conta (com espelho local), separadas do ledger demo em USDT.
   const [simulations, setSimulations] = useState<B3PaperSimulation[]>(() => readB3Simulations());
-  const [pending, setPending] = useState<{ asset: B3Asset; preview: B3SimulationPreview } | null>(null);
+  const [pending, setPending] = useState<{ asset: B3Asset; preview: B3SimulationPreview; signalId?: string } | null>(null);
   const [closing, setClosing] = useState<{ simulation: B3PaperSimulation; exitPrice: string } | null>(null);
+  const [saving, setSaving] = useState(false);
   const [capital, setCapital] = useState(readCapital);
   const [soundOn, setSoundOn] = useState(readSound);
   const notifiedSignal = useRef<string | null>(null);
@@ -96,12 +100,35 @@ export const B3Panel = () => {
     const timer = setInterval(() => setNow(Date.now()), 15_000);
     return () => clearInterval(timer);
   }, []);
+
+  // O servidor é a fonte principal; o navegador guarda um espelho de apoio.
+  useEffect(() => {
+    writeB3Simulations(simulations);
+  }, [simulations]);
+
+  useEffect(() => {
+    let alive = true;
+    listB3PaperTrades()
+      .then((rows) => {
+        if (!alive) return;
+        setSimulations((prev) => {
+          const byId = new Map(rows.map((row) => [row.id, row]));
+          // Preserva simulações antigas que só existiam neste navegador.
+          for (const local of prev) if (!byId.has(local.id)) byId.set(local.id, local);
+          return [...byId.values()]
+            .sort((a, b) => a.openedAt.localeCompare(b.openedAt))
+            .slice(-200);
+        });
+      })
+      .catch(() => { /* mantém o espelho local se o servidor não responder */ });
+    return () => { alive = false; };
+  }, []);
   const open = isB3SessionOpen(new Date(now));
   const { data = [], isLoading, isFetching, error, dataUpdatedAt, refetch } = useQuery({
     queryKey: ['b3-panel-signals'],
     queryFn: async () => {
       const { data, error } = await supabase.from('b3_signals')
-        .select('symbol, side, price, confidence, stop_loss, take_profit, created_at, executed')
+        .select('id, symbol, side, price, confidence, stop_loss, take_profit, created_at, executed')
         .order('created_at', { ascending: false }).limit(20);
       if (error) throw error;
       return (data ?? []) as Row[];
@@ -151,14 +178,15 @@ export const B3Panel = () => {
     try { localStorage.setItem(CAPITAL_KEY, String(parsed)); } catch { /* sem storage, sem persistência */ }
   };
 
-  const confirmSimulation = () => {
+  const confirmSimulation = async () => {
     const selected = pending;
-    if (!selected) return;
-    const { preview } = selected;
+    if (!selected || saving) return;
+    const { preview, signalId } = selected;
     const sizing = b3ContractSizing(selected.asset, preview.entryPrice, preview.stopLoss, capital);
     const contracts = sizing?.contracts ?? 1;
     const simulation: B3PaperSimulation = {
       id: newSimulationId(),
+      signalId,
       asset: selected.asset,
       symbol: preview.symbol,
       side: preview.side,
@@ -170,20 +198,68 @@ export const B3Panel = () => {
       openedAt: new Date().toISOString(),
       signalAt: preview.signalAt,
     };
-    setSimulations(addB3Simulation(simulation));
-    setPending(null);
-    toast({
-      title: 'Simulação registrada',
-      description: `${preview.symbol} ${preview.side === 'BUY' ? 'compra' : 'venda'} a ${preview.entryPrice.toLocaleString('pt-BR')} · ${contracts} contrato${contracts > 1 ? 's' : ''} · paper, sem ordem real.`,
-    });
+    setSaving(true);
+    try {
+      if (signalId) {
+        const claimed = await claimB3Signal(signalId);
+        if (!claimed) {
+          setPending(null);
+          toast({
+            title: 'Sinal já utilizado',
+            description: 'Este sinal já foi consumido por outra simulação. Aguarde o próximo sinal.',
+            variant: 'destructive',
+          });
+          return;
+        }
+      }
+      const saved = await insertB3PaperTrade(simulation, signalId);
+      setSimulations((prev) => [...prev, saved].sort((a, b) => a.openedAt.localeCompare(b.openedAt)));
+      setPending(null);
+      toast({
+        title: 'Simulação registrada',
+        description: `${preview.symbol} ${preview.side === 'BUY' ? 'compra' : 'venda'} a ${preview.entryPrice.toLocaleString('pt-BR')} · ${contracts} contrato${contracts > 1 ? 's' : ''} · salva na sua conta · paper, sem ordem real.`,
+      });
+    } catch {
+      setSimulations((prev) => [...prev, simulation]);
+      setPending(null);
+      toast({
+        title: 'Simulação salva só neste navegador',
+        description: 'Não foi possível gravar no servidor. O registro local foi mantido; tente novamente mais tarde.',
+        variant: 'destructive',
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const discardSimulation = (id: string) => {
-    setSimulations(removeB3Simulation(id));
-    toast({ title: 'Simulação descartada', description: 'Registro local removido sem resultado. Nenhuma ordem foi enviada.' });
+  const discardSimulation = async (id: string) => {
+    const removed = simulations.find((simulation) => simulation.id === id);
+    if (!removed) return;
+    setSimulations((prev) => prev.filter((simulation) => simulation.id !== id));
+    if (!removed.savedToAccount) {
+      toast({ title: 'Simulação descartada', description: 'Registro local removido sem resultado. Nenhuma ordem foi enviada.' });
+      return;
+    }
+    try {
+      await deleteB3PaperTrade(id);
+      toast({ title: 'Simulação descartada', description: 'Registro removido sem resultado. Nenhuma ordem foi enviada.' });
+    } catch {
+      if (removed) {
+        setSimulations((prev) =>
+          prev.some((simulation) => simulation.id === removed.id)
+            ? prev
+            : [...prev, removed].sort((a, b) => a.openedAt.localeCompare(b.openedAt)),
+        );
+      }
+      toast({
+        title: 'Não foi possível descartar',
+        description: 'O servidor não confirmou a remoção. A simulação foi mantida; tente novamente.',
+        variant: 'destructive',
+      });
+    }
   };
 
-  const confirmClose = () => {
+  const confirmClose = async () => {
     if (!closing) return;
     const exitPrice = parsePrice(closing.exitPrice);
     if (exitPrice == null) {
@@ -195,12 +271,37 @@ export const B3Panel = () => {
       toast({ title: 'Não foi possível calcular', description: 'Confira o preço de saída e tente de novo.', variant: 'destructive' });
       return;
     }
-    setSimulations(closeB3Simulation(closing.simulation.id, exitPrice));
+    const closedAt = new Date().toISOString();
+    const closed: B3PaperSimulation = {
+      ...closing.simulation,
+      closedAt,
+      exitPrice,
+      outcome: result.outcome,
+      resultPoints: result.points,
+      resultBrl: result.brl,
+    };
+    setSimulations((prev) => prev.map((simulation) => simulation.id === closed.id ? closed : simulation));
     setClosing(null);
-    toast({
-      title: `Simulação encerrada · ${outcomeLabel[result.outcome]}`,
-      description: `${result.points.toLocaleString('pt-BR')} pts · ${brl(result.brl)} · paper, sem ordem real.`,
-    });
+    if (!closing.simulation.savedToAccount) {
+      toast({
+        title: `Simulação encerrada · ${outcomeLabel[result.outcome]}`,
+        description: `${result.points.toLocaleString('pt-BR')} pts · ${brl(result.brl)} · registro local (não sincronizado), paper, sem ordem real.`,
+      });
+      return;
+    }
+    try {
+      await closeB3PaperTrade(closed.id, exitPrice, result, closedAt);
+      toast({
+        title: `Simulação encerrada · ${outcomeLabel[result.outcome]}`,
+        description: `${result.points.toLocaleString('pt-BR')} pts · ${brl(result.brl)} · salvo na sua conta · paper, sem ordem real.`,
+      });
+    } catch {
+      toast({
+        title: 'Resultado salvo só neste navegador',
+        description: 'Não foi possível gravar o encerramento no servidor; o registro local foi atualizado.',
+        variant: 'destructive',
+      });
+    }
   };
 
   const card = (asset: B3Asset) => {
@@ -254,7 +355,7 @@ export const B3Panel = () => {
           size="sm"
           className="w-full"
           disabled={!gate.allowed}
-          onClick={() => { if (gate.allowed) setPending({ asset, preview: gate.preview }); }}
+          onClick={() => { if (gate.allowed) setPending({ asset, preview: gate.preview, signalId: last?.id }); }}
           aria-label={`Simular entrada ${info.name}`}
         >
           <PlayCircle aria-hidden="true" className="mr-2 h-4 w-4" />Simular entrada
@@ -359,10 +460,10 @@ export const B3Panel = () => {
                 </li>
               ))}
             </ul>
-            <p className="text-xs text-muted-foreground">Resultado teórico, sem corretagem, slippage ou IR. Registro local neste navegador.</p>
+            <p className="text-xs text-muted-foreground">Resultado teórico, sem corretagem, slippage ou IR. Registro salvo na sua conta, com cópia local neste navegador.</p>
           </section>
         )}
-        <p className="text-xs text-muted-foreground">“Simular entrada” abre a confirmação com entrada, stop, alvo e risco. A simulação fica só neste navegador e não envia ordem à corretora.</p>
+        <p className="text-xs text-muted-foreground">“Simular entrada” abre a confirmação com entrada, stop, alvo e risco. A simulação fica salva na sua conta (com cópia local) e não envia ordem à corretora.</p>
         {isLoading && <p className="text-sm text-muted-foreground">Carregando sinais…</p>}
         {error && <p role="alert" className="text-sm text-warning">Não foi possível atualizar os sinais. Confira sua conexão e o acesso de administrador; dados anteriores podem estar desatualizados.</p>}
         {data.length > 0 && (
@@ -448,13 +549,15 @@ export const B3Panel = () => {
                 </div>
               )}
               <p className="rounded-md border border-warning/30 bg-warning/10 p-2 text-xs text-warning">
-                Nenhuma ordem é enviada à corretora. A simulação fica apenas neste navegador e não altera o saldo demo em USDT.
+                Nenhuma ordem é enviada à corretora. A simulação fica salva na sua conta e não altera o saldo demo em USDT.
               </p>
             </div>
           )}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setPending(null)}>Cancelar</Button>
-            <Button type="button" onClick={confirmSimulation}>Confirmar simulação</Button>
+            <Button type="button" variant="outline" onClick={() => setPending(null)} disabled={saving}>Cancelar</Button>
+            <Button type="button" onClick={confirmSimulation} disabled={saving}>
+              {saving ? 'Salvando…' : 'Confirmar simulação'}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -464,7 +567,7 @@ export const B3Panel = () => {
           <DialogHeader>
             <DialogTitle>Encerrar simulação</DialogTitle>
             <DialogDescription>
-              Informe o preço de saída. O resultado é teórico e fica registrado apenas neste navegador.
+              Informe o preço de saída. O resultado é teórico e fica registrado na sua conta.
             </DialogDescription>
           </DialogHeader>
           {closing && (

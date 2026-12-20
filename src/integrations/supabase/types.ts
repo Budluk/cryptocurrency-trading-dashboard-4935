@@ -807,6 +807,76 @@ export type Database = {
         }
         Relationships: []
       }
+      b3_paper_trades: {
+        Row: {
+          asset: string
+          closed_at: string | null
+          confidence: number
+          contracts: number
+          created_at: string
+          entry_price: number
+          exit_price: number | null
+          id: string
+          opened_at: string
+          outcome: string | null
+          result_brl: number | null
+          result_points: number | null
+          side: string
+          signal_at: string
+          signal_id: string | null
+          stop_loss: number | null
+          symbol: string
+          take_profit: number | null
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          asset: string
+          closed_at?: string | null
+          confidence: number
+          contracts: number
+          created_at?: string
+          entry_price: number
+          exit_price?: number | null
+          id?: string
+          opened_at?: string
+          outcome?: string | null
+          result_brl?: number | null
+          result_points?: number | null
+          side: string
+          signal_at: string
+          signal_id?: string | null
+          stop_loss?: number | null
+          symbol: string
+          take_profit?: number | null
+          updated_at?: string
+          user_id?: string
+        }
+        Update: {
+          asset?: string
+          closed_at?: string | null
+          confidence?: number
+          contracts?: number
+          created_at?: string
+          entry_price?: number
+          exit_price?: number | null
+          id?: string
+          opened_at?: string
+          outcome?: string | null
+          result_brl?: number | null
+          result_points?: number | null
+          side?: string
+          signal_at?: string
+          signal_id?: string | null
+          stop_loss?: number | null
+          symbol?: string
+          take_profit?: number | null
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       b3_signals: {
         Row: {
           atr: number | null
@@ -4542,6 +4612,10 @@ export type Database = {
       }
     }
     Functions: {
+      b3_claim_signal: {
+        Args: { p_signal_id: string }
+        Returns: boolean
+      }
       calculate_trading_performance: {
         Args: { end_date: string; start_date: string; user_uuid: string }
         Returns: {

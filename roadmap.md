@@ -235,3 +235,10 @@
 - [x] Aviso de vencimento do contrato ativo (`contractExpiry`) nos ultimos 3 dias e teste que garante continuidade da agenda de contratos.
 - [x] Aviso de sinal novo utilizavel no painel B3 (toast + bipe opcional que pode ser silenciado), sem depender de e-mail.
 - [ ] SMTP proprio, alerta real do TradingView, Dependabot, 2FA e revisao de contas admin seguem pendentes de acao/credencial do usuario.
+
+## Simulacao B3 persistente na conta (20/12/2026)
+- [x] Tabela `public.b3_paper_trades` (migration `20261220120000_b3_paper_trades.sql`): simulacao paper B3 por usuario, vinculo `signal_id`, resultado e RLS restrita a administradores autenticados (`anon` sem acesso; `auth.uid()` apenas).
+- [x] Funcao `public.b3_claim_signal(uuid)` marca `b3_signals.executed = true` de forma atomica; um sinal so origina uma simulacao.
+- [x] `B3Panel` salva/conserta no servidor (`b3PaperRemote.ts`): confirmar consome o sinal e insere a simulacao; encerrar e descartar atualizam o servidor; `localStorage` vira espelho/reserva e registro so-local (`savedToAccount` ausente) continua funcionando offline.
+- [x] Migration aplicada no SQL Editor: admin le `b3_paper_trades` (200, vazio), `b3_claim_signal` com id inexistente retorna `false`, `anon` recebe 401 em leitura e na RPC.
+- [ ] Ainda falta: alerta real do TradingView, feriados B3, limites diarios no paper, saida automatica por stop/alvo, notificacao com app fechado.

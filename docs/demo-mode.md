@@ -123,13 +123,21 @@ para testar o demo.
   reais, risco, R:R e horário do sinal. Os contratos saem do risco de 0,5% do
   capital informado (teto de 20), com aviso quando o stop passa de 0,5% do
   preço. Nada é registrado antes de **Confirmar simulação**.
-- A simulação fica só neste navegador (`localStorage`, até 20 registros), não
-  envia ordem, não altera `b3_signals` nem o saldo demo em USDT.
+- A simulação é salva na conta do administrador em `b3_paper_trades` (com
+  cópia local em `localStorage`, até 20 registros, como espelho/reserva),
+  não envia ordem à corretora nem altera o saldo demo em USDT. Confirmar
+  chama a função `b3_claim_signal`, que marca o sinal como `executed = true`
+  de forma atômica: um mesmo sinal só origina uma simulação (o segundo clique
+  recebe "sinal já utilizado"). A linha guarda o `signal_id` do sinal do
+  TradingView. O acesso direto à tabela exige administrador autenticado e a
+  identidade vem só do token (`auth.uid()`); `anon` não tem acesso.
   **Encerrar com resultado** pede o preço de saída e grava pontos, R$, R:R
   realizado e se bateu alvo, stop ou saída manual; o painel resume as
   simulações encerradas (acertos, taxa, líquido, média e R:R médio). O
   resultado é teórico, sem corretagem, slippage ou IR. **Descartar** remove o
-  registro aberto sem resultado.
+  registro aberto sem resultado. Se o servidor não responder, a simulação
+  fica só neste navegador (`savedToAccount` ausente), com aviso no painel;
+  continua visível, mas não é sincronizada.
 - Sinal novo e utilizável dispara um toast e um bipe curto opcional (pode ser
   silenciado no cabeçalho do painel). Contratos a até 3 dias do vencimento
   mostram aviso no cartão.
