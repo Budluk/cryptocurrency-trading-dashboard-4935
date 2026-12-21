@@ -140,7 +140,8 @@ para testar o demo.
   continua visível, mas não é sincronizada.
 - Sinal novo e utilizável dispara um toast e um bipe curto opcional (pode ser
   silenciado no cabeçalho do painel). O botão de notificações do navegador (sino)
-  pede permissão e mostra uma notificação quando um sinal novo e utilizável chega
+  só fica ativo depois de a permissão ser concedida; ao clicar ele pede permissão e
+  mostra uma notificação quando um sinal novo e utilizável chega
   com a aba em segundo plano. Com o app fechado não há envio: isso exigiria Web
   Push com VAPID/servidor ou SMTP próprio. Contratos a até 3 dias do vencimento
   mostram aviso no cartão.

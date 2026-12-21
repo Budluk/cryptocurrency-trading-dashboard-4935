@@ -318,6 +318,12 @@ apagada manualmente; a limpeza padrão respeita 30/90 dias.
   ticks de `b3_ticks` em `src/lib/b3Paper.ts`/`B3Panel.tsx`; notificação do
   navegador com a aba em segundo plano (com app fechado exigiria Web Push/VAPID).
 - Frontend: publicar pelo botão **Publicar alterações** do Lovable após o push.
+- Status em 21/12/2026: migration aplicada no SQL Editor (56 linhas, 0 `WINF27`),
+  `tradingview-webhook` redeployada pela aba **Code** e frontend publicado (bundle
+  `index-B8hO2aqr.js`), com E2E de saída automática validado no app publicado e
+  dados de teste removidos. Falta republicar o ajuste do sino (só ativo com
+  permissão concedida) e, do lado do usuário, criar o alerta real no TradingView
+  e configurar Web Push/SMTP para aviso com o app fechado.
 
 ---
 

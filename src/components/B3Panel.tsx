@@ -53,15 +53,18 @@ const readSound = () => {
   }
 };
 
+const notificationsSupported = () => typeof window !== 'undefined' && typeof Notification !== 'undefined';
+
+/** O sino só fica ativo com a permissão do navegador concedida; sem permissão, ele pede ao clicar. */
 const readNotifyPref = () => {
   try {
-    return localStorage.getItem(NOTIFY_KEY) !== 'off';
+    return localStorage.getItem(NOTIFY_KEY) === 'on'
+      && notificationsSupported()
+      && Notification.permission === 'granted';
   } catch {
-    return true;
+    return false;
   }
 };
-
-const notificationsSupported = () => typeof window !== 'undefined' && typeof Notification !== 'undefined';
 
 /** Notificação do navegador (aba em segundo plano); nunca lança nem bloqueia o aviso do painel. */
 const showBrowserNotification = (title: string, body: string) => {
@@ -443,9 +446,12 @@ export const B3Panel = () => {
     const freshness = last ? signalFreshness(last.created_at, now) : null;
     const sl = last?.stop_loss != null ? pointsAndValue(asset, last.price, last.stop_loss) : null;
     const tp = last?.take_profit != null ? pointsAndValue(asset, last.price, last.take_profit) : null;
+    const signalRr = sl && tp && sl.points > 0 ? tp.points / sl.points : null;
     const gate = b3SimulationGate(asset, last, new Date(now), { unavailable: Boolean(error), simulations, capital });
     const gateReason = 'reason' in gate ? gate.reason : null;
     const openSimulation = [...simulations].reverse().find((simulation) => simulation.asset === asset && !simulation.closedAt);
+    const openSl = openSimulation?.stopLoss != null ? pointsAndValue(asset, openSimulation.entryPrice, openSimulation.stopLoss) : null;
+    const openTp = openSimulation?.takeProfit != null ? pointsAndValue(asset, openSimulation.entryPrice, openSimulation.takeProfit) : null;
     const expiry = contractExpiry(asset, new Date(now));
     return (
       <div key={asset} aria-label={`Sinal pré-entrada ${info.name}`} className="rounded-lg border border-border p-4 space-y-3">
@@ -475,10 +481,13 @@ export const B3Panel = () => {
         </div>
         {last ? (
           <dl className="grid grid-cols-2 gap-2 text-sm tabular-nums">
-            <dt className="text-muted-foreground">Entrada prevista</dt><dd className="text-right">{last.price.toLocaleString('pt-BR')}</dd>
+            <dt className="text-muted-foreground">Entrada</dt><dd className="text-right font-medium">{last.price.toLocaleString('pt-BR')}</dd>
+            <dt className="text-muted-foreground">Saída stop</dt>
+            <dd className="text-right">{sl && last.stop_loss != null ? `${last.stop_loss.toLocaleString('pt-BR')} · ${sl.points.toLocaleString('pt-BR')} pts · ${brl(-sl.brl)}/contrato` : '—'}</dd>
+            <dt className="text-muted-foreground">Saída alvo</dt>
+            <dd className="text-right">{tp && last.take_profit != null ? `${last.take_profit.toLocaleString('pt-BR')} · ${tp.points.toLocaleString('pt-BR')} pts · ${brl(tp.brl)}/contrato` : '—'}</dd>
+            <dt className="text-muted-foreground">Risco : retorno</dt><dd className="text-right">{signalRr != null ? `1 : ${signalRr.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}` : '—'}</dd>
             <dt className="text-muted-foreground">Confiança</dt><dd className="text-right">{last.confidence}%</dd>
-            <dt className="text-muted-foreground">Stop</dt><dd className="text-right">{sl ? `${sl.points.toLocaleString('pt-BR')} pts · ${brl(sl.brl)}` : '—'}</dd>
-            <dt className="text-muted-foreground">Alvo</dt><dd className="text-right">{tp ? `${tp.points.toLocaleString('pt-BR')} pts · ${brl(tp.brl)}` : '—'}</dd>
             <dt className="text-muted-foreground">Recebido</dt><dd className="text-right">{time(last.created_at)}</dd>
           </dl>
         ) : null}
@@ -501,6 +510,10 @@ export const B3Panel = () => {
             </p>
             <p className="text-muted-foreground">
               Entrada {openSimulation.entryPrice.toLocaleString('pt-BR')} · {time(openSimulation.openedAt)} · paper
+            </p>
+            <p className="text-muted-foreground">
+              Saída stop {openSimulation.stopLoss != null && openSl ? `${openSimulation.stopLoss.toLocaleString('pt-BR')} (${brl(-openSl.brl * openSimulation.contracts)})` : '—'}
+              {' · '}Saída alvo {openSimulation.takeProfit != null && openTp ? `${openSimulation.takeProfit.toLocaleString('pt-BR')} (${brl(openTp.brl * openSimulation.contracts)})` : '—'}
             </p>
             <div className="flex flex-wrap gap-1">
               <Button
@@ -661,8 +674,10 @@ export const B3Panel = () => {
               <dl className="grid grid-cols-2 gap-2 tabular-nums">
                 <dt className="text-muted-foreground">Entrada</dt><dd className="text-right">{pending.preview.entryPrice.toLocaleString('pt-BR')}</dd>
                 <dt className="text-muted-foreground">Contratos</dt><dd className="text-right">{pendingSizing?.contracts ?? 1}</dd>
-                <dt className="text-muted-foreground">Stop</dt><dd className="text-right">{pending.preview.stop ? `${pending.preview.stop.points.toLocaleString('pt-BR')} pts · ${brl(pending.preview.riskBrl ?? 0)}` : '—'}</dd>
-                <dt className="text-muted-foreground">Alvo</dt><dd className="text-right">{pending.preview.target ? `${pending.preview.target.points.toLocaleString('pt-BR')} pts · ${brl(pending.preview.rewardBrl ?? 0)}` : '—'}</dd>
+                <dt className="text-muted-foreground">Stop</dt>
+                <dd className="text-right">{pending.preview.stop && pending.preview.stopLoss != null ? `${pending.preview.stopLoss.toLocaleString('pt-BR')} · ${pending.preview.stop.points.toLocaleString('pt-BR')} pts · ${brl(-(pending.preview.riskBrl ?? 0))}/contrato` : '—'}</dd>
+                <dt className="text-muted-foreground">Alvo</dt>
+                <dd className="text-right">{pending.preview.target && pending.preview.takeProfit != null ? `${pending.preview.takeProfit.toLocaleString('pt-BR')} · ${pending.preview.target.points.toLocaleString('pt-BR')} pts · ${brl(pending.preview.rewardBrl ?? 0)}/contrato` : '—'}</dd>
                 <dt className="text-muted-foreground">Risco : retorno</dt><dd className="text-right">{pending.preview.rr ? `1 : ${pending.preview.rr.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}` : '—'}</dd>
                 <dt className="text-muted-foreground">Confiança</dt><dd className="text-right">{pending.preview.confidence}%</dd>
                 <dt className="text-muted-foreground">Sinal recebido</dt><dd className="text-right">{time(pending.preview.signalAt)}</dd>
