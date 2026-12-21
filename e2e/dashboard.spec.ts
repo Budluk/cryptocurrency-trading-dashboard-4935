@@ -161,6 +161,10 @@ test("B3 exibe o sinal e só simula WIN/WDO após confirmação, sem ordem real"
       ]),
     }),
   );
+  // Sem ticks no teste: a saída automática não encerra a simulação aberta.
+  await page.route("**/rest/v1/b3_ticks*", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+  );
 
   await page.goto("/");
   await page.locator("summary").filter({ hasText: "Mini índice e mini dólar (B3)" }).click();

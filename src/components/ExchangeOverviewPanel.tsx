@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { supabase } from '@/integrations/supabase/client';
 import { EXCHANGES, getExchangeInfo } from '@/config/exchanges';
+import { activeContract } from '@/lib/b3Contracts';
 import { invokeExchange } from '@/lib/invokeExchange';
 import { toast } from 'sonner';
 
@@ -99,7 +100,11 @@ export const ExchangeOverviewPanel = () => {
                   {item.id === 'BYBIT' ? 'Real' : item.paper ? 'Testnet' : item.id === 'B3' ? 'Sinais' : 'Simulação'}
                 </Badge>
               </div>
-              <p className="mt-1 truncate text-xs text-muted-foreground">{item.symbols.join(' · ')}</p>
+              <p className="mt-1 truncate text-xs text-muted-foreground">
+                {item.id === 'B3'
+                  ? `WIN ${activeContract('WIN') ?? '—'} · WDO ${activeContract('WDO') ?? '—'}`
+                  : item.symbols.join(' · ')}
+              </p>
               {item.paper && (
                 <p className="mt-1 text-xs text-muted-foreground">Paper trading: nunca envia ordem real.</p>
               )}
@@ -116,7 +121,7 @@ export const ExchangeOverviewPanel = () => {
             {isLoading && <p className="text-sm text-muted-foreground">Carregando…</p>}
             {!isLoading && (!signals || signals.length === 0) && (
               <p className="text-sm text-muted-foreground">
-                Nenhum sinal ainda. Envie um alerta assinado com <code>market: "B3"</code> e símbolo WINZ26 ou WDOZ26.
+                Nenhum sinal ainda. Envie um alerta assinado com <code>market: "B3"</code> para o contrato vigente ({activeContract('WIN') ?? '—'} ou {activeContract('WDO') ?? '—'}).
               </p>
             )}
             {signals?.map((row) => (

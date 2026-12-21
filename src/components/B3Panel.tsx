@@ -13,22 +13,24 @@ import {
   B3_ASSETS, B3Asset, activeContract, assetOf, contractExpiry, isB3SessionOpen, pointsAndValue, latestB3PreEntry,
 } from '@/lib/b3Contracts';
 import {
-  B3_MAX_CONTRACTS, b3ContractSizing, b3SimulationGate, b3SimulationResult,
-  b3SimulationStats, newSimulationId, readB3Simulations, writeB3Simulations,
-  type B3PaperSimulation, type B3SimulationPreview,
+  B3_MAX_CONTRACTS, B3_PAPER_LIMITS, b3AutoCloseSimulations, b3ContractSizing, b3PaperLimits,
+  b3SimulationGate, b3SimulationResult, b3SimulationStats, newSimulationId, readB3Simulations,
+  writeB3Simulations, type B3PaperSimulation, type B3SimulationPreview, type B3TickLike,
 } from '@/lib/b3Paper';
 import {
   claimB3Signal, closeB3PaperTrade, deleteB3PaperTrade, insertB3PaperTrade, listB3PaperTrades,
 } from '@/lib/b3PaperRemote';
 import { signalFreshness } from '@/lib/dataFreshness';
 import { B3LiveCharts } from '@/components/B3LiveCharts';
-import { ArrowUpRight, ArrowDownRight, RefreshCw, FlaskConical, Wallet, PlayCircle, X, Bell, BellOff } from 'lucide-react';
+import { ArrowUpRight, ArrowDownRight, RefreshCw, FlaskConical, Wallet, PlayCircle, X, Bell, BellOff, BellRing } from 'lucide-react';
 
 type Row = { id: string; symbol: string; side: string; price: number; confidence: number; stop_loss: number | null; take_profit: number | null; created_at: string; executed: boolean };
 
 const CAPITAL_KEY = 'b3_capital_brl';
 const SOUND_KEY = 'b3_signal_sound';
+const NOTIFY_KEY = 'b3_browser_notifications';
 const DEFAULT_CAPITAL = 10_000;
+const NO_TICKS: B3TickLike[] = [];
 
 const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const time = (s: string) => new Date(s).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -48,6 +50,26 @@ const readSound = () => {
     return localStorage.getItem(SOUND_KEY) !== 'off';
   } catch {
     return true;
+  }
+};
+
+const readNotifyPref = () => {
+  try {
+    return localStorage.getItem(NOTIFY_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+};
+
+const notificationsSupported = () => typeof window !== 'undefined' && typeof Notification !== 'undefined';
+
+/** Notificação do navegador (aba em segundo plano); nunca lança nem bloqueia o aviso do painel. */
+const showBrowserNotification = (title: string, body: string) => {
+  try {
+    if (!notificationsSupported() || Notification.permission !== 'granted') return;
+    new Notification(title, { body, tag: `b3-signal-${Date.now()}` });
+  } catch {
+    // Notificação é opcional: sem permissão/suporte o toast e o bipe continuam.
   }
 };
 
@@ -89,7 +111,9 @@ export const B3Panel = () => {
   const [saving, setSaving] = useState(false);
   const [capital, setCapital] = useState(readCapital);
   const [soundOn, setSoundOn] = useState(readSound);
+  const [notifyOn, setNotifyOn] = useState(readNotifyPref);
   const notifiedSignal = useRef<string | null>(null);
+  const autoClosing = useRef<Set<string>>(new Set());
   // Modo da conta B3 salvo no navegador; a B3 só gera sinais, nunca envia ordens.
   const [b3Demo, setB3Demo] = useState(() => localStorage.getItem('b3_account_mode') !== 'real');
   const changeB3Demo = (demo: boolean) => {
@@ -163,12 +187,121 @@ export const B3Panel = () => {
       description: `${newest.symbol} · ${newest.side === 'BUY' ? 'compra' : 'venda'} a ${newest.price.toLocaleString('pt-BR')} · ${newest.confidence}% de confiança`,
     });
     if (soundOn) beep();
-  }, [data, soundOn, toast]);
+    // Notificação do navegador só faz sentido com a aba em segundo plano;
+    // com o app fechado seria preciso Web Push (servidor/VAPID), não disponível.
+    if (notifyOn && typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      showBrowserNotification(
+        `Sinal B3 · ${B3_ASSETS[asset].name}`,
+        `${newest.symbol} · ${newest.side === 'BUY' ? 'compra' : 'venda'} a ${newest.price.toLocaleString('pt-BR')} · ${newest.confidence}% · paper, sem ordem real`,
+      );
+    }
+  }, [data, soundOn, notifyOn, toast]);
+
+  const openSimulations = simulations.filter((simulation) => !simulation.closedAt);
+  const openIds = openSimulations.map((simulation) => simulation.id).join(',');
+  const tickSymbols = [...new Set(openSimulations.map((simulation) => simulation.symbol))].sort().join(',');
+  const tickSince = openSimulations.reduce<string | null>((earliest, simulation) => {
+    if (!Number.isFinite(Date.parse(simulation.openedAt))) return earliest;
+    return !earliest || Date.parse(simulation.openedAt) < Date.parse(earliest) ? simulation.openedAt : earliest;
+  }, null);
+
+  // Ticks são os preços dos alertas válidos do TradingView (b3_ticks), não cotação ao vivo.
+  const ticksQuery = useQuery({
+    queryKey: ['b3-panel-ticks', tickSymbols, tickSince],
+    queryFn: async () => {
+      const { data, error } = await supabase.from('b3_ticks')
+        .select('symbol, price, created_at')
+        .in('symbol', tickSymbols.split(','))
+        .gt('created_at', tickSince ?? new Date().toISOString())
+        .order('created_at', { ascending: true })
+        .limit(500);
+      if (error) throw error;
+      return (data ?? []) as B3TickLike[];
+    },
+    enabled: openSimulations.length > 0 && tickSince != null,
+    refetchInterval: 15000,
+    retry: false,
+  });
+  const ticks = ticksQuery.data ?? NO_TICKS;
+
+  // Saída automática paper: fecha no stop/alvo quando um tick posterior à abertura o toca.
+  useEffect(() => {
+    if (!openIds || ticks.length === 0) return;
+    const autoClosed = b3AutoCloseSimulations(simulations, ticks).filter((close) => !autoClosing.current.has(close.id));
+    if (autoClosed.length === 0) return;
+    for (const close of autoClosed) autoClosing.current.add(close.id);
+    const byId = new Map(autoClosed.map((close) => [close.id, close]));
+    setSimulations((prev) => prev.map((simulation) => {
+      const close = byId.get(simulation.id);
+      if (!close || simulation.closedAt) return simulation;
+      return {
+        ...simulation,
+        closedAt: close.closedAt,
+        exitPrice: close.exitPrice,
+        outcome: close.outcome,
+        resultPoints: close.result.points,
+        resultBrl: close.result.brl,
+      };
+    }));
+    for (const close of autoClosed) {
+      const source = simulations.find((simulation) => simulation.id === close.id);
+      if (source?.savedToAccount) {
+        closeB3PaperTrade(source.id, close.exitPrice, close.result, close.closedAt).catch(() => {
+          toast({
+            title: 'Saída automática salva só neste navegador',
+            description: 'Não foi possível gravar o encerramento no servidor; o registro local foi atualizado.',
+            variant: 'destructive',
+          });
+        });
+      }
+      toast({
+        title: `Saída automática · ${outcomeLabel[close.result.outcome]}`,
+        description: `${close.symbol} saiu a ${close.exitPrice.toLocaleString('pt-BR')} · ${close.result.points.toLocaleString('pt-BR')} pts · ${brl(close.result.brl)} · preço de alerta TradingView, paper, sem ordem real.`,
+      });
+    }
+  }, [openIds, ticks, simulations, toast]);
 
   const toggleSound = () => {
     const next = !soundOn;
     setSoundOn(next);
     try { localStorage.setItem(SOUND_KEY, next ? 'on' : 'off'); } catch { /* sem storage, sem persistência */ }
+  };
+
+  const persistNotify = (next: boolean) => {
+    setNotifyOn(next);
+    try { localStorage.setItem(NOTIFY_KEY, next ? 'on' : 'off'); } catch { /* sem storage, sem persistência */ }
+  };
+
+  const toggleNotifications = async () => {
+    if (notifyOn) {
+      persistNotify(false);
+      toast({ title: 'Notificações do navegador desativadas', description: 'O aviso no painel e o bipe continuam funcionando.' });
+      return;
+    }
+    if (!notificationsSupported()) {
+      toast({ title: 'Navegador sem suporte a notificações', description: 'O aviso no painel e o bipe continuam funcionando.', variant: 'destructive' });
+      return;
+    }
+    try {
+      const permission = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+      if (permission !== 'granted') {
+        persistNotify(false);
+        toast({
+          title: 'Permissão de notificação não concedida',
+          description: 'Libere as notificações para este site nas configurações do navegador. O aviso no painel e o bipe continuam.',
+          variant: 'destructive',
+        });
+        return;
+      }
+      persistNotify(true);
+      toast({
+        title: 'Notificações do navegador ativadas',
+        description: 'Um sinal novo e utilizável avisa quando a aba fica em segundo plano. Com o app fechado não há envio.',
+      });
+    } catch {
+      persistNotify(false);
+      toast({ title: 'Não foi possível pedir permissão de notificação', variant: 'destructive' });
+    }
   };
 
   const changeCapital = (value: string) => {
@@ -310,7 +443,7 @@ export const B3Panel = () => {
     const freshness = last ? signalFreshness(last.created_at, now) : null;
     const sl = last?.stop_loss != null ? pointsAndValue(asset, last.price, last.stop_loss) : null;
     const tp = last?.take_profit != null ? pointsAndValue(asset, last.price, last.take_profit) : null;
-    const gate = b3SimulationGate(asset, last, new Date(now), { unavailable: Boolean(error) });
+    const gate = b3SimulationGate(asset, last, new Date(now), { unavailable: Boolean(error), simulations, capital });
     const gateReason = 'reason' in gate ? gate.reason : null;
     const openSimulation = [...simulations].reverse().find((simulation) => simulation.asset === asset && !simulation.closedAt);
     const expiry = contractExpiry(asset, new Date(now));
@@ -398,6 +531,7 @@ export const B3Panel = () => {
   };
 
   const stats = b3SimulationStats(simulations);
+  const dayLimits = b3PaperLimits('WIN', simulations, capital, new Date(now));
   const closedSimulations = simulations.filter((simulation) => simulation.closedAt).reverse().slice(0, 5);
   const pendingSizing = pending ? b3ContractSizing(pending.asset, pending.preview.entryPrice, pending.preview.stopLoss, capital) : null;
   const pendingRisk = pendingSizing?.riskPerContractBrl != null ? pendingSizing.riskPerContractBrl * pendingSizing.contracts : null;
@@ -422,6 +556,16 @@ export const B3Panel = () => {
             {soundOn ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4 text-muted-foreground" />}
           </Button>
           <Button
+            variant="ghost"
+            size="icon"
+            aria-label={notifyOn ? 'Desativar notificações do navegador' : 'Ativar notificações do navegador'}
+            aria-pressed={notifyOn}
+            title={notifyOn ? 'Desativar notificações do navegador (aba em segundo plano)' : 'Ativar notificações do navegador (aba em segundo plano)'}
+            onClick={() => void toggleNotifications()}
+          >
+            {notifyOn ? <BellRing className="h-4 w-4 text-primary" /> : <Bell className="h-4 w-4 text-muted-foreground" />}
+          </Button>
+          <Button
             variant="outline"
             size="icon"
             aria-label={b3Demo ? 'Mudar B3 para conta real' : 'Mudar B3 para conta demo'}
@@ -439,6 +583,9 @@ export const B3Panel = () => {
           <Button variant="ghost" size="sm" disabled={isFetching} onClick={() => void refetch()}><RefreshCw aria-hidden="true" className={`mr-2 h-4 w-4 ${isFetching ? 'animate-spin' : ''}`} />Atualizar sinais</Button>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">{card('WIN')}{card('WDO')}</div>
+        <p className="text-xs text-muted-foreground tabular-nums" aria-label="Limites do paper B3">
+          Hoje (BRT): {brl(dayLimits.dailyPnlBrl)} ({dayLimits.dailyPnlPct.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}% do capital) · {dayLimits.tradesToday}/{B3_PAPER_LIMITS.maxDailyTrades} trades · {dayLimits.openPositions}/{B3_PAPER_LIMITS.maxOpenPositions} posições abertas · perda máx. {B3_PAPER_LIMITS.maxDailyLossPct}%/dia · pausa de {B3_PAPER_LIMITS.killPauseHours}h após {B3_PAPER_LIMITS.killLosses} perdas · 1 simulação aberta por ativo · sem novas simulações 10h–10h59 BRT.
+        </p>
         {stats.closed > 0 && (
           <section aria-label="Resultado das simulações paper" className="space-y-2 rounded-lg border border-border p-4">
             <h3 className="text-sm font-semibold">Resultado das simulações</h3>
@@ -461,9 +608,11 @@ export const B3Panel = () => {
               ))}
             </ul>
             <p className="text-xs text-muted-foreground">Resultado teórico, sem corretagem, slippage ou IR. Registro salvo na sua conta, com cópia local neste navegador.</p>
+            <p className="text-xs text-muted-foreground">Saída automática: quando um alerta novo do TradingView grava um preço (tick) depois da abertura, a simulação fecha ao tocar o stop ou o alvo. É o preço do alerta, não cotação ao vivo.</p>
           </section>
         )}
         <p className="text-xs text-muted-foreground">“Simular entrada” abre a confirmação com entrada, stop, alvo e risco. A simulação fica salva na sua conta (com cópia local) e não envia ordem à corretora.</p>
+        <p className="text-xs text-muted-foreground">Notificações do navegador: com o botão de sino ativado, um sinal novo e utilizável avisa quando a aba está em segundo plano. Com o app fechado não há envio; isso exigiria um serviço de push.</p>
         {isLoading && <p className="text-sm text-muted-foreground">Carregando sinais…</p>}
         {error && <p role="alert" className="text-sm text-warning">Não foi possível atualizar os sinais. Confira sua conexão e o acesso de administrador; dados anteriores podem estar desatualizados.</p>}
         {data.length > 0 && (

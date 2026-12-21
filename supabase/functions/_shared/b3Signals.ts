@@ -3,7 +3,13 @@
  * a B3 é integrada como fonte de sinais e simulação ao lado da Bybit.
  */
 
-import { isB3Symbol, isExpiredB3Symbol, normalizeSymbol } from './exchangeRegistry.ts';
+import {
+  B3_LATE_OPEN_DAYS,
+  isB3Symbol,
+  isB3TradingDay,
+  isExpiredB3Symbol,
+  normalizeSymbol,
+} from './exchangeRegistry.ts';
 import { RISK, clampLeverage } from './autonomousRisk.ts';
 
 export interface B3Alert {
@@ -36,18 +42,23 @@ export interface NormalizedB3Alert {
 
 export type B3Validation = { ok: true; alert: NormalizedB3Alert } | { ok: false; reason: string };
 
-/** Pregão B3, de segunda a sexta, 09:00–17:50 no horário de Brasília. */
+/**
+ * Pregão B3: dias úteis (sem feriados nacionais, Carnaval, Sexta-feira Santa,
+ * Corpus Christi e 24/31 de dezembro), 09:00–17:50 em Brasília.
+ * Na Quarta-feira de Cinzas a sessão começa às 13:00.
+ */
 export function isB3TradingWindow(date: Date): boolean {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return false;
   const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Sao_Paulo', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).formatToParts(date);
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
-  const weekday = get('weekday');
-  if (weekday === 'Sat' || weekday === 'Sun') return false;
-  const hour = Number(get('hour'));
-  const minute = Number(get('minute'));
-  const minutes = hour * 60 + minute;
-  return minutes >= 9 * 60 && minutes <= 17 * 60 + 50;
+  const day = `${get('year')}-${get('month')}-${get('day')}`;
+  if (!isB3TradingDay(day)) return false;
+  const minutes = Number(get('hour')) * 60 + Number(get('minute'));
+  const start = B3_LATE_OPEN_DAYS.has(day) ? 13 * 60 : 9 * 60;
+  return minutes >= start && minutes <= 17 * 60 + 50;
 }
 
 export function validateB3Alert(input: B3Alert, date = new Date()): B3Validation {
@@ -62,7 +73,7 @@ export function validateB3Alert(input: B3Alert, date = new Date()): B3Validation
   if (!Number.isFinite(price) || price <= 0) return { ok: false, reason: 'Preço inválido' };
   const confidence = Number(input.confidence);
   if (!Number.isFinite(confidence) || confidence < 80) return { ok: false, reason: 'Confiança mínima 80' };
-  if (!isB3TradingWindow(date)) return { ok: false, reason: 'Fora do pregão B3 (09:00-17:50 BRT, seg-sex)' };
+  if (!isB3TradingWindow(date)) return { ok: false, reason: 'Fora do pregão B3 (dias úteis, 09:00-17:50 BRT; Cinzas a partir das 13:00)' };
 
   const side = /^(buy|compra)$/i.test(input.action) ? 'BUY' : 'SELL';
   const atr = Number.isFinite(Number(input.atr)) ? Number(input.atr) : null;

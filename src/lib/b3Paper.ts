@@ -144,13 +144,20 @@ export function b3SimulationPreview(
 
 /**
  * Decide se o sinal pode virar simulação agora: contrato vigente, pregão
- * aberto, sinal recente e preço/stop/alvo coerentes.
+ * aberto, sinal recente, preço/stop/alvo coerentes e limites do paper.
  */
 export function b3SimulationGate(
   asset: B3Asset,
   signal: B3SignalLike | undefined,
   now = new Date(),
-  opts: { unavailable?: boolean; contracts?: number } = {},
+  opts: {
+    unavailable?: boolean;
+    contracts?: number;
+    /** Simulações já existentes (conta + espelho local) para os limites diários. */
+    simulations?: B3PaperSimulation[];
+    /** Capital em reais usado no limite de perda diária (-2%). */
+    capital?: number;
+  } = {},
 ): B3SimulationGate {
   if (opts.unavailable) return { allowed: false, reason: 'Atualização indisponível — não use o sinal sem confirmar a origem.' };
   if (!signal) return { allowed: false, reason: 'Aguardando sinal pré-entrada.' };
@@ -168,6 +175,10 @@ export function b3SimulationGate(
   const preview = b3SimulationPreview(asset, signal, opts.contracts ?? 1);
   if (!preview) {
     return { allowed: false, reason: `Sinal incompleto ou incoerente para simular (mínimo ${B3_MIN_CONFIDENCE}% de confiança).` };
+  }
+  if (opts.simulations) {
+    const limits = b3PaperLimits(asset, opts.simulations, opts.capital ?? 0, now);
+    if (!limits.allowed) return { allowed: false, reason: limits.reason ?? 'Limite do paper B3 atingido.' };
   }
   return { allowed: true, preview };
 }
@@ -245,6 +256,146 @@ export function b3ContractSizing(
   };
 }
 
+/** Limites do paper B3 (espelham as regras de risco do robô; só simulação). */
+export const B3_PAPER_LIMITS = {
+  maxDailyLossPct: 2,
+  maxDailyTrades: 20,
+  maxOpenPositions: 5,
+  killLosses: 3,
+  killPauseHours: 3,
+  blacklistStops: 3,
+  blacklistWinRate: 0.35,
+  blacklistMinTrades: 5,
+  /** Horas UTC com baixa liquidez (13 UTC = 10h BRT, dentro do pregão). */
+  blockedUtcHours: [0, 13, 21] as const,
+} as const;
+
+export type B3PaperLimitStatus = {
+  allowed: boolean;
+  reason?: string;
+  dailyPnlBrl: number;
+  dailyPnlPct: number;
+  tradesToday: number;
+  openPositions: number;
+  openForAsset: number;
+  consecutiveLosses: number;
+  killUntil: string | null;
+  blacklisted: boolean;
+};
+
+const BRT_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' });
+const BRT_HOUR = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Sao_Paulo', hour: '2-digit', hourCycle: 'h23' });
+
+/** Dia civil de Brasília (YYYY-MM-DD) de um horário ISO ou Date. */
+function b3BrtDay(value: string | Date): string | null {
+  const date = typeof value === 'string' ? new Date(value) : value;
+  return Number.isNaN(date.getTime()) ? null : BRT_DAY.format(date);
+}
+
+/**
+ * Limites do paper B3 para abrir uma nova simulação agora:
+ * - janela de horário bloqueada (horas UTC de baixa liquidez; 13 UTC = 10h BRT);
+ * - perda diária de 2% do capital (bloqueia até o próximo dia BRT);
+ * - kill switch: pausa de 3h após 3 perdas seguidas;
+ * - blacklist do ativo: 3 stops seguidos ou taxa de acerto < 35% (mín. 5 trades);
+ * - uma simulação aberta por ativo, teto de 5 posições e 20 trades por dia.
+ * Tudo é derivado apenas das simulações paper; nada é enviado à corretora.
+ */
+export function b3PaperLimits(
+  asset: B3Asset,
+  simulations: B3PaperSimulation[],
+  capital: number,
+  now = new Date(),
+): B3PaperLimitStatus {
+  const today = b3BrtDay(now);
+  const nowMs = now.getTime();
+  const validCapital = Number.isFinite(capital) && capital > 0 ? capital : 0;
+
+  const tradesToday = simulations.filter((simulation) => b3BrtDay(simulation.openedAt) === today).length;
+  const open = simulations.filter((simulation) => !simulation.closedAt);
+  const openPositions = open.length;
+  const openForAsset = open.filter((simulation) => simulation.asset === asset).length;
+
+  const closed = simulations
+    .filter((simulation) =>
+      typeof simulation.resultBrl === 'number' &&
+      typeof simulation.closedAt === 'string' &&
+      b3BrtDay(simulation.closedAt) !== null)
+    .sort((a, b) => Date.parse(a.closedAt as string) - Date.parse(b.closedAt as string));
+
+  const dailyPnlBrl = round2(
+    closed
+      .filter((simulation) => b3BrtDay(simulation.closedAt as string) === today)
+      .reduce((total, simulation) => total + (simulation.resultBrl as number), 0),
+  );
+  const dailyPnlPct = validCapital > 0 ? (dailyPnlBrl / validCapital) * 100 : 0;
+
+  let consecutiveLosses = 0;
+  for (let i = closed.length - 1; i >= 0 && (closed[i].resultBrl as number) < 0; i -= 1) {
+    consecutiveLosses += 1;
+  }
+  const lastCloseMs = closed.length > 0 ? Date.parse(closed[closed.length - 1].closedAt as string) : NaN;
+  const pauseMs = B3_PAPER_LIMITS.killPauseHours * 3_600_000;
+  const killStreak = consecutiveLosses >= B3_PAPER_LIMITS.killLosses && Number.isFinite(lastCloseMs);
+  const killUntilMs = killStreak ? lastCloseMs + pauseMs : NaN;
+  const killActive = killStreak && nowMs < killUntilMs;
+  const killUntil = Number.isFinite(killUntilMs) ? new Date(killUntilMs).toISOString() : null;
+
+  const assetClosed = closed.filter((simulation) => simulation.asset === asset);
+  let trailingStops = 0;
+  for (let i = assetClosed.length - 1; i >= 0 && assetClosed[i].outcome === 'stop'; i -= 1) {
+    trailingStops += 1;
+  }
+  const wins = assetClosed.filter((simulation) => (simulation.resultBrl as number) > 0).length;
+  const winRate = assetClosed.length > 0 ? wins / assetClosed.length : 1;
+  const assetClosedToday = assetClosed.some((simulation) => b3BrtDay(simulation.closedAt as string) === today);
+  const blacklisted = assetClosedToday && (
+    trailingStops >= B3_PAPER_LIMITS.blacklistStops ||
+    (assetClosed.length >= B3_PAPER_LIMITS.blacklistMinTrades && winRate < B3_PAPER_LIMITS.blacklistWinRate)
+  );
+
+  const status = {
+    dailyPnlBrl,
+    dailyPnlPct,
+    tradesToday,
+    openPositions,
+    openForAsset,
+    consecutiveLosses,
+    killUntil,
+    blacklisted,
+  };
+  const blocked = (reason: string): B3PaperLimitStatus => ({ allowed: false, reason, ...status });
+
+  if ((B3_PAPER_LIMITS.blockedUtcHours as readonly number[]).includes(now.getUTCHours())) {
+    const brtHour = Number(BRT_HOUR.format(now));
+    return blocked(`Horário bloqueado (${brtHour}h BRT): janela de baixa liquidez do robô.`);
+  }
+  if (validCapital > 0 && dailyPnlBrl <= -(validCapital * B3_PAPER_LIMITS.maxDailyLossPct / 100)) {
+    return blocked(
+      `Limite de perda diária de ${B3_PAPER_LIMITS.maxDailyLossPct}% atingido (${dailyPnlBrl.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}). Novas simulações voltam amanhã.`,
+    );
+  }
+  if (killActive) {
+    const until = new Date(killUntilMs).toLocaleTimeString('pt-BR', {
+      timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit',
+    });
+    return blocked(`Kill switch: ${B3_PAPER_LIMITS.killLosses} perdas seguidas. Pausa de ${B3_PAPER_LIMITS.killPauseHours}h até ${until} (BRT).`);
+  }
+  if (blacklisted) {
+    return blocked('Ativo em blacklist: 3 stops seguidos ou taxa de acerto abaixo de 35%. Libera no próximo dia.');
+  }
+  if (openForAsset > 0) {
+    return blocked('Já existe uma simulação aberta deste ativo. Encerre ou descarte antes de abrir outra.');
+  }
+  if (openPositions >= B3_PAPER_LIMITS.maxOpenPositions) {
+    return blocked(`${openPositions} posições paper abertas (limite ${B3_PAPER_LIMITS.maxOpenPositions}).`);
+  }
+  if (tradesToday >= B3_PAPER_LIMITS.maxDailyTrades) {
+    return blocked(`${tradesToday} trades hoje (limite ${B3_PAPER_LIMITS.maxDailyTrades}). Novas simulações voltam amanhã.`);
+  }
+  return { allowed: true, ...status };
+}
+
 const round2 = (value: number) => Math.round(value * 100) / 100;
 
 /**
@@ -276,6 +427,66 @@ export function b3SimulationResult(
     rr: rr != null ? round2(rr) : null,
     outcome: hitStop ? 'stop' : hitTarget ? 'target' : 'manual',
   };
+}
+
+export type B3TickLike = { symbol: string; price: number; created_at: string };
+
+export type B3AutoClose = {
+  id: string;
+  symbol: string;
+  exitPrice: number;
+  closedAt: string;
+  outcome: 'target' | 'stop';
+  result: B3SimulationResult;
+};
+
+/**
+ * Saída automática paper: se um tick (preço de novo alerta do TradingView
+ * gravado em `b3_ticks`) posterior à abertura tocar o stop ou o alvo, encerra a
+ * simulação naquele nível. Não é cotação ao vivo nem execução real; o stop tem
+ * prioridade quando os dois são atingidos e o preço de saída é o nível definido
+ * no sinal (não o preço do tick).
+ */
+export function b3AutoCloseSimulations(
+  simulations: B3PaperSimulation[],
+  ticks: B3TickLike[],
+): B3AutoClose[] {
+  const ordered = ticks
+    .filter((tick) =>
+      typeof tick.symbol === 'string' &&
+      isValidPrice(tick.price) &&
+      Number.isFinite(Date.parse(tick.created_at)))
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+
+  const closed: B3AutoClose[] = [];
+  for (const simulation of simulations) {
+    if (simulation.closedAt) continue;
+    if (simulation.stopLoss == null && simulation.takeProfit == null) continue;
+    const openedMs = Date.parse(simulation.openedAt);
+    if (!Number.isFinite(openedMs)) continue;
+
+    for (const tick of ordered) {
+      if (tick.symbol !== simulation.symbol) continue;
+      const at = Date.parse(tick.created_at);
+      if (at <= openedMs) continue;
+      const probe = b3SimulationResult(simulation, tick.price);
+      if (!probe || probe.outcome === 'manual') continue;
+      const exitPrice = probe.outcome === 'stop' ? simulation.stopLoss : simulation.takeProfit;
+      if (!isValidPrice(exitPrice)) continue;
+      const result = b3SimulationResult(simulation, exitPrice);
+      if (!result) continue;
+      closed.push({
+        id: simulation.id,
+        symbol: simulation.symbol,
+        exitPrice,
+        closedAt: new Date(at).toISOString(),
+        outcome: probe.outcome,
+        result,
+      });
+      break;
+    }
+  }
+  return closed;
 }
 
 /** Encerra a simulação com resultado; simulação já encerrada ou preço inválido não muda nada. */

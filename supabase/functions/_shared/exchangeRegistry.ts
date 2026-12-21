@@ -43,16 +43,122 @@ export interface B3Contract {
 }
 
 /**
- * Registro dos contratos B3. A rolagem é feita aqui (e na tabela
- * public.b3_contracts): WDOZ26 -> WDOF27 em 02/12/2026 e
- * WINZ26 -> WINF27 em 17/12/2026. WINZ25/WDOF26 nunca são aceitos.
+ * Datas sem pregão na B3: feriados nacionais, Carnaval, Sexta-feira Santa,
+ * Corpus Christi e vésperas de Natal/Ano-Novo (24 e 31/12), em Brasília.
+ * Calendário oficial B3 2026/2027 e feriados nacionais 2028/2029.
  */
-export const B3_CONTRACTS: readonly B3Contract[] = [
-  { symbol: 'WINZ26', validFrom: '2026-01-01', expiresAt: '2026-12-16', ativo: true },
-  { symbol: 'WDOZ26', validFrom: '2026-01-01', expiresAt: '2026-12-01', ativo: true },
-  { symbol: 'WINF27', validFrom: '2026-12-17', expiresAt: '2027-01-31', ativo: true },
-  { symbol: 'WDOF27', validFrom: '2026-12-02', expiresAt: '2027-01-31', ativo: true },
-];
+export const B3_HOLIDAYS: ReadonlySet<string> = new Set([
+  // 2026
+  '2026-01-01', '2026-02-16', '2026-02-17', '2026-04-03', '2026-04-21', '2026-05-01',
+  '2026-06-04', '2026-09-07', '2026-10-12', '2026-11-02', '2026-11-20',
+  '2026-12-24', '2026-12-25', '2026-12-31',
+  // 2027
+  '2027-01-01', '2027-02-08', '2027-02-09', '2027-03-26', '2027-04-21', '2027-05-01',
+  '2027-05-27', '2027-09-07', '2027-10-12', '2027-11-02', '2027-11-15', '2027-11-20',
+  '2027-12-24', '2027-12-25', '2027-12-31',
+  // 2028
+  '2028-01-01', '2028-02-28', '2028-02-29', '2028-04-14', '2028-04-21', '2028-05-01',
+  '2028-06-15', '2028-09-07', '2028-10-12', '2028-11-02', '2028-11-15', '2028-11-20',
+  '2028-12-24', '2028-12-25', '2028-12-31',
+  // 2029
+  '2029-01-01', '2029-02-12', '2029-02-13', '2029-03-30', '2029-04-21', '2029-05-01',
+  '2029-05-31', '2029-09-07', '2029-10-12', '2029-11-02', '2029-11-15', '2029-11-20',
+  '2029-12-24', '2029-12-25', '2029-12-31',
+]);
+
+/** Quarta-feira de Cinzas: o pregão começa às 13:00 BRT (fecha 17:50). */
+export const B3_LATE_OPEN_DAYS: ReadonlySet<string> = new Set([
+  '2026-02-18', '2027-02-10', '2028-03-01', '2029-02-14',
+]);
+
+const B3_DAY_MS = 86_400_000;
+const B3_MONTH_LETTERS = 'FGHJKMNQUVXZ';
+/** Meses de vencimento do WIN: pares (fev, abr, jun, ago, out, dez). */
+const B3_WIN_MONTHS = [2, 4, 6, 8, 10, 12] as const;
+const B3_SCHEDULE_END = '2029-12-31';
+
+const b3IsoUtc = (date: Date) => date.toISOString().slice(0, 10);
+const b3FromUtc = (isoDay: string) => new Date(`${isoDay}T00:00:00Z`);
+const b3AddDays = (isoDay: string, days: number) =>
+  b3IsoUtc(new Date(b3FromUtc(isoDay).getTime() + days * B3_DAY_MS));
+const b3Pad2 = (n: number) => String(n).padStart(2, '0');
+const b3WeekdayUtc = (isoDay: string) => b3FromUtc(isoDay).getUTCDay();
+
+/** Pregão B3: segunda a sexta, exceto feriados e 24/31 de dezembro. */
+export function isB3TradingDay(isoDay: string): boolean {
+  const weekday = b3WeekdayUtc(isoDay);
+  return weekday >= 1 && weekday <= 5 && !B3_HOLIDAYS.has(isoDay);
+}
+
+/** WIN: quarta-feira mais próxima do dia 15 do mês par (feriado → próxima sessão). */
+function b3WinExpiry(year: number, month: number): string {
+  const fifteenth = `${year}-${b3Pad2(month)}-15`;
+  let offset = (3 - b3WeekdayUtc(fifteenth) + 7) % 7;
+  if (offset > 3) offset -= 7;
+  let expiry = b3AddDays(fifteenth, offset);
+  while (!isB3TradingDay(expiry)) expiry = b3AddDays(expiry, 1);
+  return expiry;
+}
+
+/** WDO: primeiro dia útil do mês de vencimento. */
+function b3WdoExpiry(year: number, month: number): string {
+  let expiry = `${year}-${b3Pad2(month)}-01`;
+  while (!isB3TradingDay(expiry)) expiry = b3AddDays(expiry, 1);
+  return expiry;
+}
+
+/**
+ * Agenda gerada pelas regras da B3: WIN vence nos meses pares na quarta mais
+ * próxima do dia 15; WDO vence todo mês no primeiro dia útil; o contrato
+ * seguinte vale a partir do dia depois do vencimento do anterior. Começa em
+ * WINZ26/WDOZ26 (01/01/2026) e cobre até dezembro de 2029. WINF27 não existe:
+ * janeiro não é mês de vencimento do mini índice.
+ */
+function buildB3Contracts(): B3Contract[] {
+  const entries: Array<{ symbol: string; validFrom: string; expiresAt: string }> = [
+    { symbol: 'WINZ26', validFrom: '2026-01-01', expiresAt: '2026-12-16' },
+    { symbol: 'WDOZ26', validFrom: '2026-01-01', expiresAt: '2026-12-01' },
+  ];
+  const append = (expiries: Array<{ symbol: string; expiresAt: string }>) => {
+    const previous = entries
+      .filter((entry) => entry.symbol.startsWith(expiries[0].symbol.slice(0, 3)))
+      .map((entry) => entry.expiresAt)
+      .sort();
+    let previousTo = previous[previous.length - 1];
+    for (const { symbol, expiresAt } of expiries) {
+      if (expiresAt <= previousTo || expiresAt > B3_SCHEDULE_END) continue;
+      const validFrom = b3AddDays(previousTo, 1);
+      if (validFrom > B3_SCHEDULE_END) break;
+      entries.push({ symbol, validFrom, expiresAt });
+      previousTo = expiresAt;
+    }
+  };
+  const win: Array<{ symbol: string; expiresAt: string }> = [];
+  const wdo: Array<{ symbol: string; expiresAt: string }> = [];
+  for (let year = 2027; year <= 2029; year += 1) {
+    for (const month of B3_WIN_MONTHS) {
+      win.push({
+        symbol: `WIN${B3_MONTH_LETTERS[month - 1]}${String(year).slice(-2)}`,
+        expiresAt: b3WinExpiry(year, month),
+      });
+    }
+    for (let month = 1; month <= 12; month += 1) {
+      wdo.push({
+        symbol: `WDO${B3_MONTH_LETTERS[month - 1]}${String(year).slice(-2)}`,
+        expiresAt: b3WdoExpiry(year, month),
+      });
+    }
+  }
+  append(win);
+  append(wdo);
+  return entries.map((entry) => ({ ...entry, ativo: true }));
+}
+
+/**
+ * Registro dos contratos B3 (espelha a agenda do painel e a tabela
+ * public.b3_contracts). WINZ25/WDOF26 e WINF27 nunca são aceitos.
+ */
+export const B3_CONTRACTS: readonly B3Contract[] = buildB3Contracts();
 
 /** Contratos vigentes e agendados (para registry/UI); a vigência é checada por isB3Symbol. */
 export const B3_SYMBOLS: readonly string[] = B3_CONTRACTS.map((c) => c.symbol);
