@@ -291,7 +291,7 @@ registradas em `supabase_migrations.schema_migrations`:
 
 | Arquivo | Conteúdo |
 |---|---|
-| `20261128120000_b3_contract_rollover.sql` | Cria `b3_contracts` com vigência por símbolo (`WINZ26` até 16/12, `WDOZ26` até 01/12, `WDOF27` desde 02/12, `WINF27` desde 17/12), remove os CHECKs antigos e valida por trigger em `b3_ticks`, `b3_signals` e `b3_analysis`. `WINZ25`/`WDOF26` continuam proibidos. |
+| `20261128120000_b3_contract_rollover.sql` | Cria `b3_contracts` com vigência por símbolo (`WINZ26` até 16/12, `WDOZ26` até 01/12, `WDOF27` desde 02/12, `WINF27` desde 17/12 — este último **incorreto**, substituído pela seção 2.7: o WIN só vence em meses pares e `WINF27` não existe), remove os CHECKs antigos e valida por trigger em `b3_ticks`, `b3_signals` e `b3_analysis`. `WINZ25`/`WDOF26` continuam proibidos. |
 | `20261128130000_risk_budget_and_retention.sql` | Cria `risk_budgets` por usuário (`-2%`/dia, 5 posições, 20 trades), trigger de bloqueio em `agent_trades` e `cleanup_old_telemetry(30,90)` executável somente por `service_role`. |
 
 Verificação no SQL Editor: 4 contratos vigentes, 4 functions/triggers presentes
@@ -299,6 +299,25 @@ Verificação no SQL Editor: 4 contratos vigentes, 4 functions/triggers presente
 `cleanup_old_telemetry` e os triggers nas tabelas B3/agent_trades) e versões
 `20261128120000`/`20261128130000` no histórico. Nenhuma linha de telemetria foi
 apagada manualmente; a limpeza padrão respeita 30/90 dias.
+
+### 2.7 Agenda B3 corrigida, feriados e limites do paper (aplicada em 21/12/2026)
+
+- Migration `supabase/migrations/20261220140000_b3_contract_schedule.sql`: remove o
+  `WINF27` incorreto (o WIN só vence em meses pares: G, J, M, Q, V, Z; após
+  `WINZ26` em 16/12/2026 o vigente é `WING27`, de 17/12/2026 a 17/02/2027) e grava
+  a agenda gerada de 2026 a 2029 (56 contratos: WIN na quarta mais próxima do dia
+  15 dos meses pares e WDO no primeiro dia útil de cada mês; `WDOF27` passa a
+  vencer em 04/01/2027, `WDOG27` em 01/02/2027). Aplicar pelo **SQL Editor** do
+  Dashboard e conferir por REST: `b3_contracts` com 56 linhas, sem `WINF27`.
+- `tradingview-webhook` precisa ser redeployada (aba **Code**) depois da migration
+  para aceitar `WING27`/`WDOG27` via registry atualizado; `WINF27` é rejeitado.
+- Código: feriados B3 2026–2029 e Quarta-feira de Cinzas com abertura às 13:00 em
+  `src/lib/b3Contracts.ts` e `supabase/functions/_shared/exchangeRegistry.ts`;
+  limites do paper (`-2%`/dia, 20 trades, 5 posições, 1 por ativo, pausa de 3h
+  após 3 perdas, blacklist do ativo, janela 10h–10h59 BRT) e saída automática por
+  ticks de `b3_ticks` em `src/lib/b3Paper.ts`/`B3Panel.tsx`; notificação do
+  navegador com a aba em segundo plano (com app fechado exigiria Web Push/VAPID).
+- Frontend: publicar pelo botão **Publicar alterações** do Lovable após o push.
 
 ---
 

@@ -139,7 +139,31 @@ para testar o demo.
   fica só neste navegador (`savedToAccount` ausente), com aviso no painel;
   continua visível, mas não é sincronizada.
 - Sinal novo e utilizável dispara um toast e um bipe curto opcional (pode ser
-  silenciado no cabeçalho do painel). Contratos a até 3 dias do vencimento
+  silenciado no cabeçalho do painel). O botão de notificações do navegador (sino)
+  pede permissão e mostra uma notificação quando um sinal novo e utilizável chega
+  com a aba em segundo plano. Com o app fechado não há envio: isso exigiria Web
+  Push com VAPID/servidor ou SMTP próprio. Contratos a até 3 dias do vencimento
   mostram aviso no cartão.
+- Limites do paper B3 (espelham as regras de risco do robô, todos só simulação):
+  perda diária de 2% do capital informado bloqueia novas simulações até o dia
+  seguinte (BRT); até 20 trades/dia; até 5 posições abertas; 1 simulação aberta por
+  ativo; pausa de 3h após 3 perdas seguidas (kill switch); ativo em blacklist no
+  dia após 3 stops seguidos ou taxa de acerto abaixo de 35% (mínimo 5 fechadas); e
+  janela de baixa liquidez bloqueada (horas UTC 0, 13 e 21 — 10h–10h59 BRT dentro
+  do pregão). O motivo do bloqueio aparece no cartão e o painel mostra o resumo do
+  dia (resultado, trades, posições).
+- Saída automática paper: a cada 15 s o painel lê `b3_ticks` (preços de alertas
+  válidos do TradingView) dos contratos com simulação aberta. O primeiro tick
+  posterior à abertura que tocar o stop ou o alvo encerra a simulação naquele nível
+  (stop tem prioridade; o preço de saída é o nível definido no sinal, não o preço do
+  tick) e grava o resultado na conta (`closeB3PaperTrade`) ou só no espelho local se
+  o registro não estiver sincronizado. É preço de alerta, não cotação ao vivo nem
+  execução real; alertas esparsos podem não tocar o nível.
+- Pregão e agenda B3: sem pregão em feriados nacionais, Carnaval, Sexta-feira
+  Santa, Corpus Christi e 24/31/12; Quarta-feira de Cinzas abre às 13:00 BRT. O WIN
+  vence na quarta mais próxima do dia 15 dos meses pares (`WING27` de 17/12/2026 a
+  17/02/2027; `WINF27` não existe) e o WDO no primeiro dia útil de cada mês
+  (`WDOF27` até 04/01/2027; `WDOG27` em 05/01/2027). A agenda é gerada de 2026 a
+  2029 em `src/lib/b3Contracts.ts` e espelhada no backend e em `b3_contracts`.
 - Sinal antigo, de contrato anterior, fora do pregão ou com atualização
   indisponível mantém o botão desabilitado com o motivo exibido.

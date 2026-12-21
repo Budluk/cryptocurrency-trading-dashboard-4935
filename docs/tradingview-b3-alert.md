@@ -25,7 +25,7 @@ marque **Webhook URL** e cole a URL acima -> em **Message** cole o JSON:
 {
   "market": "B3",
   "exchange": "B3",
-  "symbol": "WINZ26",
+  "symbol": "WING27",
   "action": "buy",
   "price": {{close}},
   "confidence": 85,
@@ -40,7 +40,7 @@ Regras que precisam bater:
 | --- | --- |
 | `market` | exatamente `"B3"` |
 | `exchange` | opcional; se vier, tem que ser `"B3"` |
-| `symbol` | literal no formato `WINZ26` / `WDOF27` (WIN ou WDO + mes + 2 digitos). `{{ticker}}` pode virar `WINZ2026` e sera rejeitado |
+| `symbol` | literal no formato `WING27` / `WDOF27` (WIN ou WDO + mes + 2 digitos). O WIN so vence em meses pares (letras G, J, M, Q, V, Z); `WINF27` nao existe e e rejeitado. `{{ticker}}` pode virar `WINZ2026` e sera rejeitado |
 | `action` | `buy`/`sell` (ou `compra`/`venda`) |
 | `price` | numero > 0 (ex.: `{{close}}`) |
 | `confidence` | numero de 0 a 100; o painel grava somente **>= 80** |
@@ -50,11 +50,22 @@ Nada de campos extras (chave, senha, texto livre): o Worker rejeita o alerta int
 
 ## 3. Horario e contrato
 
-- O sinal so e gravado de **segunda a sexta, 09:00-17:50 BRT**.
-- Use o contrato vigente: `WINZ26` ate 16/12/2026, `WDOF27`; a partir de 17/12/2026 o
-  indice passa para `WINF27`.
+- O sinal so e gravado em dia de pregao, de **09:00 a 17:50 BRT**. Nao ha pregao em
+  feriados nacionais, Carnaval, Sexta-feira Santa, Corpus Christi, 24 e 31/12; na
+  Quarta-feira de Cinzas o pregao comeca as **13:00 BRT**.
+- Use o contrato vigente (o painel B3 mostra o simbolo ativo):
+  - **WIN**: `WINZ26` ate 16/12/2026, `WING27` de 17/12/2026 a 17/02/2027, `WINJ27`
+    de 18/02/2027 a 14/04/2027 (depois `WINM27`, `WINQ27`, `WINV27`, `WINZ27`...).
+    O WIN vence na quarta-feira mais proxima do dia 15 dos meses pares; `WINF27`
+    nunca existiu.
+  - **WDO**: `WDOF27` ate 04/01/2027, `WDOG27` de 05/01/2027 a 01/02/2027, `WDOH27`
+    de 02/02/2027 a 01/03/2027 (depois `WDOJ27`, `WDOK27`...). O WDO vence no
+    primeiro dia util de cada mes.
 - Fora do pregao o Worker ainda responde `200 {"received":true}`, mas o painel descarta o
   sinal (`ignored`) e nada e gravado.
+- Cada alerta valido tambem grava o preco em `b3_ticks`; uma simulacao paper aberta
+  usa esses ticks (posteriores a abertura) para saida automatica quando o stop ou o
+  alvo e tocado. E o preco do alerta, nao cotacao ao vivo.
 
 ## 4. Como conferir
 
