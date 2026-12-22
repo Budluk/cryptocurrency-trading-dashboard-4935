@@ -1,0 +1,127 @@
+# Bridge Profit Pro (RTD) -> Supabase (WIN / WDO)
+
+Processo local para Windows que lê as cotações de WIN e WDO no **Profit Pro**
+via RTD/DDE e grava no Supabase:
+
+- `b3_quotes`: última cotação por contrato (preço, abertura, máxima, mínima,
+  fechamento anterior, variação %, negócios, horário do último negócio).
+- `b3_candles_1m`: candles de 1 minuto (OHLC + negócios acumulados) agregados
+  pelo próprio bridge.
+
+O painel B3 lê essas tabelas para mostrar cotação e gráfico de candles reais.
+**O bridge não envia ordens, não acessa sua conta e não lê nenhuma credencial
+da corretora.** Ele apenas lê dados públicos de mercado que o Profit Pro já
+exibe e que você autorizou a exportar por RTD.
+
+## Pré-requisitos
+
+1. Windows com .NET Framework 4.x (`csc.exe`, já vem no Windows).
+2. Profit Pro aberto e logado na sua conta.
+3. Exportação RTD ativa no Profit Pro:
+   - `Configurações` -> `RTD` -> marcar **"Ativar transferência de dados"**.
+   - `Exportar em Tempo Real (RTD/DDE)` (menu `Cotações` ou similar): escolher
+     RTD, incluir os contratos vigentes (ex.: `WING27`, `WDOF27`) e clicar em
+     **OK**.
+   - Os códigos RTD usados são `<CONTRATO>_F_0` (ex.: `WING27_F_0`). O bridge
+     descobre o contrato vigente em `public.b3_contracts`; se preferir, force
+     com `B3_SYMBOLS=WING27,WDOF27` no `bridge.env`.
+4. Chave `service_role` do Supabase (Dashboard -> Project Settings -> API Keys;
+   em "Legacy API keys" -> `service_role` -> Reveal, ou uma secret key com
+   permissão de service role).
+
+## Configuração local (nunca versionar)
+
+Copie `bridge.env.example` para
+`%USERPROFILE%\.config\profit-b3-bridge\bridge.env` e preencha:
+
+```
+SUPABASE_URL=https://uohdpxkfgxmtlosnmspf.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=<sua_chave_service_role>
+B3_POLL_MS=1500
+```
+
+Regras de segurança:
+
+- A chave `service_role` **nunca** deve ir para o repositório, para o `.env` do
+  app, para o navegador ou para o chat.
+- O bridge grava somente em `b3_quotes` e `b3_candles_1m`; a leitura no app é
+  restrita a administradores autenticados (RLS).
+- Variáveis de ambiente `SUPABASE_*` e `B3_*` também são aceitas e têm
+  precedência sobre o arquivo.
+
+## Compilar e rodar
+
+```bat
+cd tools\profit-rtd-bridge
+build.cmd
+run.cmd
+```
+
+Opções úteis:
+
+| Comando | O que faz |
+| --- | --- |
+| `run.cmd --once --no-upload --print` | Só lê o RTD e imprime; não grava nada (teste rápido). |
+| `run.cmd --once` | Lê o snapshot e grava cotação (e candle se o pregão estiver aberto). |
+| `run.cmd` | Fica rodando: lê a cada `B3_POLL_MS`, grava mudanças e heartbeat. |
+| `run.cmd --print` | Imprime cada leitura no console (diagnóstico). |
+| `run.cmd --force-candles` | **Só para teste fora do pregão**; gera candles artificiais. |
+| `run.cmd --no-candles` | Não grava candles (somente cotações). |
+
+Comportamento:
+
+- **Cotação**: grava quando algum campo muda e, no máximo a cada 30 s, regrava
+  para servir de heartbeat (`updated_at`); o app mostra "bridge ativo" quando a
+  última gravação tem até 90 s.
+- **Candles**: somente durante o pregão (seg–sex, 09:00–18:35 BRT, respeitando
+  feriados e abertura tardia). Cada minuto vira um candle com a primeira e a
+  última leitura, máxima/mínima e o acumulado de negócios (`NEG`) do RTD. O app
+  calcula a atividade do candle pela diferença do acumulado.
+- **Reconexão**: se o `RefreshData` ficar sem entregar tópicos, o bridge
+  reconecta a cada 5 minutos para obter um snapshot novo via `ConnectData`.
+  Com o mercado fechado, o RTD só devolve o snapshot da conexão; por isso os
+  candles só aparecem depois que o bridge roda com o pregão aberto.
+- Logs em `%LOCALAPPDATA%\profit-b3-bridge\bridge.log` (rotação em 2 MB).
+
+Para deixar rodando ao ligar o Windows, crie um atalho para `run.cmd` em
+`shell:startup` (ou uma tarefa no Task Scheduler com "Executar somente quando o
+usuário estiver conectado"). O Profit Pro também precisa estar aberto e com o
+RTD ativo.
+
+## Verificar se está gravando
+
+```powershell
+# com a chave service_role em $env:SUPABASE_SERVICE_ROLE_KEY
+$h = @{ apikey = $env:SUPABASE_SERVICE_ROLE_KEY; Authorization = "Bearer $($env:SUPABASE_SERVICE_ROLE_KEY)" }
+(Invoke-WebRequest "https://uohdpxkfgxmtlosnmspf.supabase.co/rest/v1/b3_quotes?select=*" -Headers $h).Content
+(Invoke-WebRequest "https://uohdpxkfgxmtlosnmspf.supabase.co/rest/v1/b3_candles_1m?select=*&order=bucket_start.desc&limit=5" -Headers $h).Content
+```
+
+Ou abra o painel B3 no app autenticado como administrador: o cartão do ativo
+mostra a cotação, o horário do último negócio, a idade da gravação do bridge e
+o gráfico de candles (com opção de voltar ao TradingView).
+
+## Problemas comuns
+
+- `ServerStart retornou 0`: o RTD não está ativo no Profit Pro ou o Profit não
+  está aberto. Refaça a exportação RTD e deixe o diálogo fechado/OK.
+- `ULT` vazio ou ativo sem preço: o contrato não está na lista exportada no
+  Profit Pro. Inclua o contrato vigente (código `_F_0`) na exportação.
+- `401/403` no upload: chave `service_role` errada/expirada ou RLS sem a
+  política de `service_role`.
+- `404` nas tabelas: aplique a migration
+  `supabase/migrations/20261221233000_b3_profit_rtd_market_data.sql`.
+- Nada aparece no gráfico com o mercado fechado: esperado; o histórico começa
+  a ser formado no próximo pregão com o bridge rodando.
+
+## Limitações (importante)
+
+- O bridge é **somente leitura de mercado**. Ordens reais não são enviadas por
+  ele nem pelo app: para roteamento automático pelo Profit Pro é necessária a
+  ProfitDLL (licença Nelogica "DLL Feed" + roteamento), que não está instalada.
+  O painel B3 continua em sinais + simulação paper até você decidir contratar
+  essa licença ou operar manualmente na boleta do Profit Pro.
+- O RTD do Profit Pro pode ter pequenos atrasos/limites; os candles refletem as
+  leituras do bridge, não o tick a tick da B3.
+- Este bridge não substitui os alertas do TradingView: `b3_ticks` continua
+  sendo o preço dos alertas recebidos, não a cotação RTD.

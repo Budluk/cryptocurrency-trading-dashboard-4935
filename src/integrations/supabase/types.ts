@@ -782,6 +782,46 @@ export type Database = {
         }
         Relationships: []
       }
+      b3_candles_1m: {
+        Row: {
+          asset: string
+          bucket_start: string
+          close: number
+          high: number
+          low: number
+          open: number
+          source: string
+          symbol: string
+          trades: number | null
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          asset: string
+          bucket_start: string
+          close: number
+          high: number
+          low: number
+          open: number
+          source?: string
+          symbol: string
+          trades?: number | null
+          updated_at?: string
+        }
+        Update: {
+          asset?: string
+          bucket_start?: string
+          close?: number
+          high?: number
+          low?: number
+          open?: number
+          source?: string
+          symbol?: string
+          trades?: number | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
       b3_contracts: {
         Row: {
           ativo: boolean
@@ -874,6 +914,58 @@ export type Database = {
           take_profit?: number | null
           updated_at?: string
           user_id?: string
+        }
+        Relationships: []
+      }
+      b3_quotes: {
+        Row: {
+          ask: number | null
+          asset: string
+          bid: number | null
+          high: number | null
+          low: number | null
+          open: number | null
+          prev_close: number | null
+          price: number
+          quote_time: string | null
+          source: string
+          symbol: string
+          trades: number | null
+          updated_at: string
+          variation_pct: number | null
+        }
+        ComputedFields: never
+        Insert: {
+          ask?: number | null
+          asset: string
+          bid?: number | null
+          high?: number | null
+          low?: number | null
+          open?: number | null
+          prev_close?: number | null
+          price: number
+          quote_time?: string | null
+          source?: string
+          symbol: string
+          trades?: number | null
+          updated_at?: string
+          variation_pct?: number | null
+        }
+        Update: {
+          ask?: number | null
+          asset?: string
+          bid?: number | null
+          high?: number | null
+          low?: number | null
+          open?: number | null
+          prev_close?: number | null
+          price?: number
+          quote_time?: string | null
+          source?: string
+          symbol?: string
+          trades?: number | null
+          updated_at?: string
+          variation_pct?: number | null
         }
         Relationships: []
       }
