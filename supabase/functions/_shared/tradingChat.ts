@@ -5,6 +5,7 @@ import { TRADING_CHAT_SYSTEM } from './autonomousPrompt.ts';
 import { RISK, clampLeverage, maxRiskQuantity } from './autonomousRisk.ts';
 import { applyTradeResult, dailyReview, guardFromState } from './autonomousAgent.ts';
 import { candlesFromBybitKlines, indicatorSummary } from './indicators.ts';
+import { B3_CONTRACTS, isB3Symbol, isExpiredB3Symbol } from './exchangeRegistry.ts';
 
 type Exec = (action: string, params?: Record<string, unknown>) => Promise<any>;
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type' };
@@ -102,6 +103,143 @@ export async function verifyConfirmationToken(
   } catch { return null; }
 }
 
+// ---- B3 (WIN/WDO): leitura e recusa explícita de ordem real ----------------
+// O chat nunca envia ordem real para a B3: a integração automática exigiria
+// ProfitDLL/licença da Nelogica e a regra do projeto é B3 somente leitura,
+// sinais e simulação paper. Qualquer execute_* com símbolo B3 é recusado antes
+// de tocar na Bybit ou gerar pedido de confirmação.
+export const B3_REFUSAL =
+  'RECUSADO: ordens reais da B3 (WIN/WDO) não estão habilitadas neste chat. ' +
+  'Nenhuma ordem foi enviada. O chat só consulta cotações/candles do Profit Pro, sinais e simulações paper; ' +
+  'para simular use o botão "Simular entrada" no painel B3 do app. ' +
+  'Ordem real automática exigiria ProfitDLL/licença da Nelogica; por enquanto o envio precisa ser manual no Profit Pro.';
+
+export function isB3LikeSymbol(symbol: unknown): boolean {
+  if (typeof symbol !== 'string') return false;
+  const upper = symbol.trim().toUpperCase();
+  if (!upper) return false;
+  return isB3Symbol(upper) || isExpiredB3Symbol(upper)
+    || /^(WIN|WDO)[FGHJKMNQUVXZ]\d{2}(?:[-:]|$)/.test(upper);
+}
+
+export function b3ExecutionRefusal(name: string, args: Record<string, unknown>): string | null {
+  if (!EXEC_TOOLS.has(name)) return null;
+  if (isB3LikeSymbol(args.symbol) || String(args.exchange ?? '').toUpperCase() === 'B3') return B3_REFUSAL;
+  return null;
+}
+
+/** R$ por ponto de cada contrato B3 (WIN mini índice, WDO mini dólar). */
+export function b3PointValue(symbol: unknown): number | null {
+  const upper = String(symbol ?? '').trim().toUpperCase();
+  if (upper.startsWith('WIN')) return 0.2;
+  if (upper.startsWith('WDO')) return 10;
+  return null;
+}
+
+export function b3BridgeFreshness(updatedAt: unknown, now = Date.now()): { bridgeActive: boolean; ageSeconds: number | null } {
+  const t = Date.parse(String(updatedAt ?? ''));
+  if (!Number.isFinite(t)) return { bridgeActive: false, ageSeconds: null };
+  const ageSeconds = Math.max(0, Math.round((now - t) / 1000));
+  return { bridgeActive: ageSeconds <= 90, ageSeconds };
+}
+
+const b3ActiveSymbols = (): string[] => {
+  const active = B3_CONTRACTS.filter((c) => isB3Symbol(c.symbol)).map((c) => c.symbol);
+  return active.length ? active : ['WING27', 'WDOF27'];
+};
+
+function summarizeB3Candles(rows: any[]) {
+  if (!rows?.length) return null;
+  const ordered = [...rows].sort((x, y) => String(x.bucket_start).localeCompare(String(y.bucket_start)));
+  const highs = ordered.map((c) => Number(c.high)).filter(Number.isFinite);
+  const lows = ordered.map((c) => Number(c.low)).filter(Number.isFinite);
+  const last = ordered[ordered.length - 1];
+  return {
+    quantidade: ordered.length,
+    de: ordered[0].bucket_start,
+    ate: last.bucket_start,
+    maxima: highs.length ? Math.max(...highs) : null,
+    minima: lows.length ? Math.min(...lows) : null,
+    ultimoFechamento: Number(last.close),
+    ultimos: ordered.slice(-5).map((c) => ({
+      t: c.bucket_start, a: Number(c.open), m: Number(c.high), n: Number(c.low), f: Number(c.close), negocios: c.trades ?? null,
+    })),
+  };
+}
+
+async function readB3Quotes(db: any, symbols: string[]) {
+  const { data, error } = await db.from('b3_quotes')
+    .select('symbol,price,variation_pct,open,high,low,prev_close,trades,quote_time,updated_at,source')
+    .in('symbol', symbols);
+  if (error) return null;
+  return data ?? [];
+}
+
+async function runB3Market(db: any, a: any) {
+  const requested = a.symbol && isB3LikeSymbol(a.symbol) ? [String(a.symbol)] : b3ActiveSymbols();
+  const limit = Math.min(Math.max(Number(a.limit) || 30, 5), 120);
+  const quotes = await readB3Quotes(db, requested);
+  if (!quotes) return { out: 'Não consegui ler as cotações B3 agora (tente de novo).' };
+  const { data: candles, error: cErr } = await db.from('b3_candles_1m')
+    .select('symbol,bucket_start,open,high,low,close,trades')
+    .in('symbol', requested)
+    .order('bucket_start', { ascending: false })
+    .limit(limit * Math.max(1, requested.length) * 3);
+  if (cErr) return { out: 'Não consegui ler os candles B3 agora (tente de novo).' };
+  const now = Date.now();
+  const bySymbol: Record<string, any[]> = {};
+  for (const row of candles ?? []) {
+    const s = String(row.symbol);
+    if (!bySymbol[s]) bySymbol[s] = [];
+    if (bySymbol[s].length < limit) bySymbol[s].push(row);
+  }
+  const payload = {
+    fonte: 'Profit Pro RTD via bridge local (tabelas b3_quotes e b3_candles_1m; candles de 1 min)',
+    agora: new Date(now).toISOString(),
+    contratos: requested,
+    cotacoes: quotes.map((q: any) => ({ ...q, ...b3BridgeFreshness(q.updated_at, now) })),
+    candles: Object.fromEntries(Object.entries(bySymbol).map(([s, rows]) => [s, summarizeB3Candles(rows)])),
+    aviso: 'Cotação/candles do Profit Pro; o preço dos sinais é o do alerta, não a cotação. Nada aqui envia ordem.',
+  };
+  return { out: cut(payload) };
+}
+
+async function readB3Ticker(db: any, symbol: string) {
+  const quotes = await readB3Quotes(db, [symbol]);
+  if (!quotes) return { erro: 'Não consegui ler a cotação B3 agora.' };
+  if (!quotes.length) return { erro: `Sem cotação RTD para ${symbol}; o bridge local pode estar parado ou o pregão ainda não começou.` };
+  return { ...quotes[0], ...b3BridgeFreshness(quotes[0].updated_at), fonte: 'Profit Pro RTD (b3_quotes)' };
+}
+
+async function runB3Signals(db: any, a: any) {
+  const limit = Math.min(Math.max(Number(a.limit) || 10, 1), 30);
+  const { data, error } = await db.from('b3_signals')
+    .select('id,symbol,side,price,stop_loss,take_profit,confidence,executed,created_at,source')
+    .order('created_at', { ascending: false }).limit(limit);
+  if (error) return { out: 'Não consegui ler os sinais B3 agora (tente de novo).' };
+  return { out: cut({ total: data?.length ?? 0, sinais: data ?? [], aviso: 'Sinais do TradingView; preço é o do alerta, não cotação ao vivo.' }) };
+}
+
+async function runB3PaperTrades(db: any, userId: string, a: any) {
+  const limit = Math.min(Math.max(Number(a.limit) || 15, 1), 50);
+  const { data, error } = await db.from('b3_paper_trades')
+    .select('*')
+    .eq('user_id', userId).order('opened_at', { ascending: false }).limit(limit);
+  if (error) return { out: 'Não consegui ler as simulações B3 agora (tente de novo).' };
+  const rows = (data ?? []) as any[];
+  const abertas = rows.filter((r) => !r.closed_at).length;
+  const encerradas = rows.filter((r) => !!r.closed_at);
+  const resultadoTotal = encerradas.reduce((sum, r) => sum + (Number(r.result_brl) || 0), 0);
+  const acertos = encerradas.filter((r) => Number(r.result_brl) > 0).length;
+  return {
+    out: cut({
+      resumo: { total: rows.length, abertas, encerradas: encerradas.length, acertos, resultadoTotalBrl: Number(resultadoTotal.toFixed(2)) },
+      trades: rows,
+      aviso: 'Simulações paper (nunca ordem real); resultado teórico sem custos.',
+    }),
+  };
+}
+
 const fn = (name: string, description: string, properties: Record<string, unknown>, required: string[]) =>
   ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
 const str = { type: 'string' }; const num = { type: 'number' }; const side = { type: 'string', enum: ['Buy', 'Sell'] };
@@ -120,6 +258,9 @@ const TOOLS = [
   fn('execute_order', 'ABRE ordem real, mas somente após confirmação explícita do usuário', { symbol: str, side, qty: num, orderType: { type: 'string', enum: ['Market', 'Limit'] }, price: num, stopLoss: num, takeProfit: num, leverage: num, reason: str }, ['symbol', 'side', 'qty', 'stopLoss', 'reason']),
   fn('execute_close', 'FECHA posição real, mas somente após confirmação explícita do usuário', { symbol: str, side: { ...side, description: 'lado da posição aberta' }, qty: num, reason: str }, ['symbol', 'side', 'qty', 'reason']),
   fn('execute_set_stop', 'AJUSTA SL/TP de posição real, mas somente após confirmação explícita do usuário', { symbol: str, stopLoss: num, takeProfit: num, reason: str }, ['symbol', 'reason']),
+  fn('get_b3_market', 'Lê cotações RTD do Profit Pro e candles de 1 min de WIN/WDO (B3); somente leitura, sem ordens', { symbol: str, limit: num }, []),
+  fn('get_b3_signals', 'Lista os últimos sinais B3 (WIN/WDO) recebidos do TradingView; somente leitura', { limit: num }, []),
+  fn('get_b3_paper_trades', 'Lista as simulações paper B3 do usuário e o resultado acumulado; somente leitura', { limit: num }, []),
   // New research tools
   fn('web_search', 'Pesquisa na web (notícias, artigos) baseada em uma query.', { query: str }, ['query']),
   fn('fetch_page', 'Recupera o texto puro de uma página web.', { url: str }, ['url']),
@@ -258,6 +399,10 @@ async function runTool(
   db: any, exec: Exec, name: string, a: any, userId: string, ctx: ToolContext = { dryRun: false, confirmation: null }
 ): Promise<ToolResult> {
   if (a.symbol) a.symbol = String(a.symbol).toUpperCase();
+  // B3 é somente leitura/simulação: nunca gera pedido de confirmação nem
+  // chega à Bybit, mesmo em modo simulação ou com token já emitido.
+  const b3Block = b3ExecutionRefusal(name, a);
+  if (b3Block) return { out: b3Block };
   // Execuções reais só depois de confirmação assinada. Em simulação, a mesma
   // proposta é mostrada ao usuário, mas nada é enviado nem gravado.
   if (!ctx.dryRun && EXEC_TOOLS.has(name) && !matchesConfirmation(ctx.confirmation, name, a)) {
@@ -271,9 +416,15 @@ async function runTool(
     case 'fetch_page': return { out: await fetchPage(String(a.url ?? '')) };
     case 'github_repo': return { out: await githubRepo(String(a.owner ?? ''), String(a.repo ?? ''), a.path ? String(a.path) : undefined) };
     case 'youtube_transcript': return { out: await youtubeTranscript(String(a.url ?? '')) };
+    case 'get_b3_market': return await runB3Market(db, a);
+    case 'get_b3_signals': return await runB3Signals(db, a);
+    case 'get_b3_paper_trades': return await runB3PaperTrades(db, userId, a);
     case 'get_positions': return { out: cut(await safe(exec('get_positions'))) };
     case 'get_balance': return { out: cut(await safe(exec('get_balance'))) };
-    case 'get_ticker': return { out: cut(await safe(exec('get_ticker', { symbol: a.symbol }))) };
+    case 'get_ticker': {
+      if (isB3LikeSymbol(a.symbol)) return { out: cut(await readB3Ticker(db, String(a.symbol))) };
+      return { out: cut(await safe(exec('get_ticker', { symbol: a.symbol }))) };
+    }
     case 'get_closed_pnl': return { out: cut(await safe(exec('get_closed_pnl', { limit: Math.min(Number(a.limit) || 50, 100) }))) };
     case 'check_api': return { out: cut(await apiStatus(exec)) };
     case 'get_strategy_config': {
@@ -294,6 +445,9 @@ async function runTool(
     }
     case 'get_indicators': {
       if (!a.symbol) return { out: 'Informe o símbolo (ex.: BTCUSDT).' };
+      if (isB3LikeSymbol(a.symbol)) {
+        return { out: 'Para B3 (WIN/WDO) use get_b3_market: cotações RTD e candles de 1 min do Profit Pro. Indicadores do chat são calculados só para cripto na Bybit.' };
+      }
       const allowed = ['1', '3', '5', '15', '30', '60', '120', '240', '360', 'D', 'W', 'M'];
       const interval = allowed.includes(String(a.interval ?? '5')) ? String(a.interval ?? '5') : '5';
       const limit = Math.min(Math.max(Number(a.limit) || 200, 30), 1000);
@@ -593,10 +747,13 @@ export async function handleTradingChat(req: Request, exec: Exec): Promise<Respo
       if (insErr) throw insErr;
     }
     const { data: hist } = await db.from('trading_chat_messages').select('role, content, proposal, proposal_status').eq('user_id', userId).order('created_at', { ascending: false }).limit(30);
+    // Em simulação a mensagem atual não é gravada no banco; ela entra aqui na
+    // memória do prompt para o modelo responder ao pedido atual (não só ao histórico).
+    const history = dryRun ? [{ role: 'user', content: text }, ...(hist || [])] : (hist || []);
     const modeRule = dryRun
       ? '\n\nMODO SIMULAÇÃO: você pode chamar execute_order/execute_close/execute_set_stop apenas para mostrar o que faria; o servidor não envia ordens nem grava nada. Diga claramente que foi uma simulação.'
       : '\n\nToda execução real exige confirmação explícita: ao chamar execute_order/execute_close/execute_set_stop, o servidor devolve um pedido de confirmação. Nunca afirme que uma ordem foi executada antes do usuário confirmar.';
-    const messages: any[] = [{ role: 'system', content: SYSTEM + modeRule }, ...(hist || []).reverse().map((m: any) => ({
+    const messages: any[] = [{ role: 'system', content: SYSTEM + modeRule }, ...history.reverse().map((m: any) => ({
       role: m.role, content: m.content + (m.proposal ? `\n[ação ${m.proposal.summary}: ${m.proposal_status}]` : ''),
     }))];
 

@@ -13,7 +13,12 @@ const NOW = 1_790_000_000_000;
 };
 
 const {
+  B3_REFUSAL,
+  b3BridgeFreshness,
+  b3ExecutionRefusal,
+  b3PointValue,
   describeAction,
+  isB3LikeSymbol,
   isConsumedConfirmation,
   isExecutionTool,
   makeConfirmationToken,
@@ -97,5 +102,42 @@ describe('[tradingChat] resumo da ação proposta', () => {
       .toBe('FECHAR 2 ETHUSDT (vendida)');
     expect(describeAction('execute_set_stop', { symbol: 'BTCUSDT', stopLoss: 99000, takeProfit: 101000 }))
       .toBe('AJUSTAR BTCUSDT SL 99000 TP 101000');
+  });
+});
+
+describe('[tradingChat] B3 somente leitura e recusa de ordem real', () => {
+  test('reconhece símbolos B3 atuais, vencidos e sufixados', () => {
+    expect(isB3LikeSymbol('WING27')).toBe(true);
+    expect(isB3LikeSymbol('wdof27')).toBe(true);
+    expect(isB3LikeSymbol('WING27-1')).toBe(true);
+    expect(isB3LikeSymbol('WINZ25')).toBe(true);
+    expect(isB3LikeSymbol('BTCUSDT')).toBe(false);
+    expect(isB3LikeSymbol('WIN')).toBe(false);
+    expect(isB3LikeSymbol('WDOUSD')).toBe(false);
+    expect(isB3LikeSymbol(null)).toBe(false);
+  });
+
+  test('recusa execute_* para B3 em qualquer modo e nunca para cripto', () => {
+    for (const tool of ['execute_order', 'execute_close', 'execute_set_stop']) {
+      expect(b3ExecutionRefusal(tool, { symbol: 'WING27' })).toBe(B3_REFUSAL);
+      expect(b3ExecutionRefusal(tool, { symbol: 'WDOF27' })).toBe(B3_REFUSAL);
+      expect(b3ExecutionRefusal(tool, { symbol: 'BTCUSDT' })).toBeNull();
+    }
+    expect(b3ExecutionRefusal('execute_order', { symbol: 'X', exchange: 'B3' })).toBe(B3_REFUSAL);
+    expect(b3ExecutionRefusal('get_balance', { symbol: 'WING27' })).toBeNull();
+    expect(b3ExecutionRefusal('get_b3_market', { symbol: 'WING27' })).toBeNull();
+    expect(B3_REFUSAL).toContain('RECUSADO');
+    expect(B3_REFUSAL).toContain('ProfitDLL');
+  });
+
+  test('valor do ponto e frescor do bridge', () => {
+    expect(b3PointValue('WING27')).toBe(0.2);
+    expect(b3PointValue('WDOF27')).toBe(10);
+    expect(b3PointValue('BTCUSDT')).toBeNull();
+    const now = Date.parse('2026-12-22T12:00:00Z');
+    expect(b3BridgeFreshness('2026-12-22T11:59:30Z', now)).toEqual({ bridgeActive: true, ageSeconds: 30 });
+    expect(b3BridgeFreshness('2026-12-22T11:58:00Z', now)).toEqual({ bridgeActive: false, ageSeconds: 120 });
+    expect(b3BridgeFreshness(null, now)).toEqual({ bridgeActive: false, ageSeconds: null });
+    expect(b3BridgeFreshness('2026-12-22T12:00:30Z', now).ageSeconds).toBe(0);
   });
 });
