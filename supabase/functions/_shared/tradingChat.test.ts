@@ -172,5 +172,13 @@ describe('[tradingChat] B3 somente leitura e recusa de ordem real', () => {
     expect(r.items[1].url).toBe('https://fonte.test/a');
     expect(r.items[1].summary).toBe('Resumo A');
     expect(r.items.every((item) => item.url.startsWith('https://'))).toBe(true);
+
+    const latin1 = '<?xml version="1.0" encoding="ISO-8859-1"?><rss><channel><item><title>Petrobras descumpre política de preços</title><link>https://fonte.test/petro</link><pubDate>Tue, 22 Dec 2026 22:00:00 GMT</pubDate></item></channel></rss>';
+    const latin1Bytes = Uint8Array.from([...latin1].map((c) => c.charCodeAt(0)));
+    const fetcher2 = async (url: unknown) => (String(url).includes('folha')
+      ? new Response(latin1Bytes, { status: 200, headers: { 'Content-Type': 'text/xml' } })
+      : new Response('', { status: 200 }));
+    const r2 = await fetchB3News({ limit: 5, fetcher: fetcher2 as typeof fetch });
+    expect(r2.items[0]?.title).toBe('Petrobras descumpre política de preços');
   });
 });

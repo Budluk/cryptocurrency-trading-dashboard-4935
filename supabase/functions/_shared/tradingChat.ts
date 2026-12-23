@@ -411,6 +411,24 @@ export function selectB3News(items: B3NewsItem[], limit = 12, maxPerSource = 3):
   return picked;
 }
 
+async function readFeedText(res: Response): Promise<string> {
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  // Alguns feeds (ex.: Folha) declaram ISO-8859-1 no XML; decodificar como
+  // UTF-8 transformaria acentos em caracteres de substituição.
+  const head = new TextDecoder('ascii').decode(bytes.subarray(0, 300));
+  const declared = /encoding=["']([\w-]+)["']/i.exec(head)?.[1]
+    ?? /charset=([\w-]+)/i.exec(res.headers.get('content-type') ?? '')?.[1];
+  const encoding = (declared ?? '').toLowerCase();
+  if (encoding && !/^utf-?8$/.test(encoding)) {
+    try {
+      return new TextDecoder(encoding).decode(bytes);
+    } catch {
+      // Codificação não suportada: segue com UTF-8.
+    }
+  }
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
 export async function fetchB3News(
   opts: { limit?: number; timeoutMs?: number; fetcher?: typeof fetch } = {},
 ): Promise<{ items: B3NewsItem[]; sources: string[]; fetchedAt: string }> {
@@ -426,7 +444,7 @@ export async function fetchB3News(
       console.warn(`[b3-news] ${feed.source}: HTTP ${res.status}`);
       return { source: feed.source, items: [] as B3NewsItem[], ok: false };
     }
-    return { source: feed.source, items: parseRssItems(await res.text(), feed.source), ok: true };
+    return { source: feed.source, items: parseRssItems(await readFeedText(res), feed.source), ok: true };
   }));
   const items: B3NewsItem[] = [];
   const sources: string[] = [];
