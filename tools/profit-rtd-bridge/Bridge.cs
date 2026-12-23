@@ -148,6 +148,9 @@ namespace ProfitRtdBridge
             return server.Heartbeat();
         }
 
+        public static bool Diag;
+        int diagDumps;
+
         /// <summary>Pede ao Profit os topicos alterados desde a ultima chamada.</summary>
         public int Refresh()
         {
@@ -155,19 +158,85 @@ namespace ProfitRtdBridge
             if (count == 0) return 0;
             Array data = server.RefreshData(ref count);
             if (data == null) return 0;
+            if (Diag && diagDumps < 4)
+            {
+                diagDumps++;
+                DumpNode(data, "data", 0);
+            }
+            int updated = 0;
+            if (data.Rank == 2)
+            {
+                // Formato do RTD (confirmado no Profit Pro em 23/12/2026):
+                // data[0, i] = topicId, data[1, i] = valor (2 linhas x N colunas).
+                int row0 = data.GetLowerBound(0);
+                int row1 = data.GetUpperBound(0);
+                int col0 = data.GetLowerBound(1);
+                int col1 = data.GetUpperBound(1);
+                int rows = row1 - row0 + 1;
+                if (rows == 2)
+                {
+                    for (int col = col0; col <= col1; col++)
+                    {
+                        if (AssignUpdate(data.GetValue(row0, col), data.GetValue(row0 + 1, col))) updated++;
+                    }
+                    return updated;
+                }
+                if (rows > 2 && col1 - col0 + 1 == 2)
+                {
+                    // Variante [N, 2]: data[i, 0] = topicId, data[i, 1] = valor.
+                    for (int row = row0; row <= row1; row++)
+                    {
+                        if (AssignUpdate(data.GetValue(row, col0), data.GetValue(row, col0 + 1))) updated++;
+                    }
+                    return updated;
+                }
+            }
+            // Fallback (vetor plano em pares topicId, valor), usado so se o
+            // formato acima nao for reconhecido.
             var flat = new List<object>();
             Flatten(data, flat);
-            int updated = 0;
             for (int i = 0; i + 1 < flat.Count; i += 2)
             {
-                int id;
-                if (!TryTopicId(flat[i], out id)) continue;
-                TopicSpec spec;
-                if (!topicsById.TryGetValue(id, out spec)) continue;
-                values[spec.Symbol][spec.Field] = flat[i + 1];
-                updated++;
+                if (AssignUpdate(flat[i], flat[i + 1])) updated++;
             }
             return updated;
+        }
+
+        bool AssignUpdate(object topicValue, object value)
+        {
+            int id;
+            if (!TryTopicId(topicValue, out id)) return false;
+            TopicSpec spec;
+            if (!topicsById.TryGetValue(id, out spec)) return false;
+            values[spec.Symbol][spec.Field] = value;
+            return true;
+        }
+
+        static void DumpNode(object node, string path, int depth)
+        {
+            Array arr = node as Array;
+            if (arr == null)
+            {
+                Log.Write("DIAG " + path + " = " + (node == null ? "<null>" : node.ToString()) + " (" + (node == null ? "null" : node.GetType().Name) + ")");
+                return;
+            }
+            var sb = new StringBuilder();
+            sb.Append("DIAG " + path + " Array rank=" + arr.Rank);
+            for (int d = 0; d < arr.Rank; d++)
+                sb.Append(" dim" + d + "=" + arr.GetLowerBound(d) + ".." + arr.GetUpperBound(d));
+            Log.Write(sb.ToString());
+            if (depth >= 3) return;
+            if (arr.Rank == 1)
+            {
+                for (int i = arr.GetLowerBound(0); i <= arr.GetUpperBound(0); i++)
+                    DumpNode(arr.GetValue(i), path + "[" + i + "]", depth + 1);
+            }
+            else if (arr.Rank == 2)
+            {
+                for (int i = arr.GetLowerBound(0); i <= arr.GetUpperBound(0); i++)
+                    for (int j = arr.GetLowerBound(1); j <= arr.GetUpperBound(1); j++)
+                        DumpNode(arr.GetValue(i, j), path + "[" + i + "," + j + "]", depth + 1);
+            }
         }
 
         static void Flatten(object value, List<object> acc)
@@ -771,7 +840,9 @@ namespace ProfitRtdBridge
 
         void UploadQuotes(List<QuoteRow> rows)
         {
-            var payload = new List<Dictionary<string, object>>();
+            // Um POST por linha: no upsert em lote o PostgREST exige que todos os
+            // objetos tenham exatamente as mesmas chaves (PGRST102), e campos
+            // opcionais como bid/ask/trades podem faltar em um dos contratos.
             foreach (QuoteRow q in rows)
             {
                 var row = new Dictionary<string, object>();
@@ -788,14 +859,16 @@ namespace ProfitRtdBridge
                 if (q.Trades.HasValue) row["trades"] = q.Trades.Value;
                 if (q.QuoteTimeUtc.HasValue) row["quote_time"] = Cfg.Iso(q.QuoteTimeUtc.Value);
                 row["source"] = "profit-rtd";
-                payload.Add(row);
+                Http("POST", "/rest/v1/b3_quotes?on_conflict=symbol", json.Serialize(row), "resolution=merge-duplicates,return=minimal");
             }
-            Http("POST", "/rest/v1/b3_quotes?on_conflict=symbol", json.Serialize(payload), "resolution=merge-duplicates,return=minimal");
         }
 
         void UploadCandles(List<Dictionary<string, object>> rows)
         {
-            Http("POST", "/rest/v1/b3_candles_1m?on_conflict=symbol,bucket_start", json.Serialize(rows), "resolution=merge-duplicates,return=minimal");
+            foreach (Dictionary<string, object> row in rows)
+            {
+                Http("POST", "/rest/v1/b3_candles_1m?on_conflict=symbol,bucket_start", json.Serialize(row), "resolution=merge-duplicates,return=minimal");
+            }
         }
 
         static void PutOptional(Dictionary<string, object> row, string key, decimal? value)
@@ -885,6 +958,7 @@ namespace ProfitRtdBridge
                     else pollMs = 1500;
                 }
                 Log.Init(flags.Contains("--quiet"));
+                RtdSession.Diag = flags.Contains("--diag-refresh");
                 var bridge = new Bridge(cfg, flags, pollMs);
                 bridge.Run(once);
                 return 0;
