@@ -18,11 +18,13 @@ const {
   b3ExecutionRefusal,
   b3PointValue,
   describeAction,
+  fetchB3News,
   isB3LikeSymbol,
   isConsumedConfirmation,
   isExecutionTool,
   makeConfirmationToken,
   matchesConfirmation,
+  parseRssItems,
   verifyConfirmationToken,
 } = await import('./tradingChat.ts');
 
@@ -139,5 +141,36 @@ describe('[tradingChat] B3 somente leitura e recusa de ordem real', () => {
     expect(b3BridgeFreshness('2026-12-22T11:58:00Z', now)).toEqual({ bridgeActive: false, ageSeconds: 120 });
     expect(b3BridgeFreshness(null, now)).toEqual({ bridgeActive: false, ageSeconds: null });
     expect(b3BridgeFreshness('2026-12-22T12:00:30Z', now).ageSeconds).toBe(0);
+  });
+
+  test('lê RSS, filtra notícias de mercado, deduplica e ordena por data', async () => {
+    const xml = `<?xml version="1.0"?><rss><channel>
+      <item><title>Ibovespa cai 0,86% com Vale e bancos; dólar fica estável</title><link>https://fonte.test/a</link><pubDate>Tue, 22 Dec 2026 18:41:00 GMT</pubDate><description><![CDATA[<p>Resumo A</p>]]></description></item>
+      <item><title>Receita de bolo de cenoura</title><link>https://fonte.test/bolo</link><pubDate>Tue, 22 Dec 2026 19:30:00 GMT</pubDate><description>Mercado e bolsa: fora do tema</description></item>
+      <item><title>Ibovespa cai 0,86% com Vale e bancos; dólar fica estável</title><link>https://fonte.test/a-dup</link><pubDate>Tue, 22 Dec 2026 18:41:00 GMT</pubDate></item>
+      <item><title>IPCA-15 de dezembro deve acelerar e juros futuros sobem</title><link>https://redir.fonte.test/rss/*https://fonte.test/b</link><pubDate>Tue, 22 Dec 2026 20:00:00 GMT</pubDate><description>&lt;p&gt;Mercado espera inflação &lt;a href=&quot;https://x.test&quot;&gt;maior&lt;/a&gt;&lt;/p&gt;</description></item>
+      <item><title>Link malicioso</title><link>javascript:alert(1)</link></item>
+    </channel></rss>`;
+    const parsed = parseRssItems(xml, 'InfoMoney');
+    expect(parsed.length).toBe(4);
+    expect(parsed[0].summary).toBe('Resumo A');
+    expect(parsed[3].url).toBe('https://fonte.test/b');
+    expect(parsed[3].summary).toBe('Mercado espera inflação maior');
+    expect(parseRssItems('<feed><entry><title>Dólar sobe com PCE</title><link rel="alternate" href="https://fonte.test/atom"/><published>2026-12-22T21:00:00Z</published></entry></feed>', 'Atom'))
+      .toEqual([{ title: 'Dólar sobe com PCE', url: 'https://fonte.test/atom', source: 'Atom', publishedAt: '2026-12-22T21:00:00.000Z', summary: '' }]);
+
+    const fetcher = async (url: unknown) => {
+      if (String(url).includes('infomoney.com.br')) return new Response(xml, { status: 200 });
+      if (String(url).includes('g1.globo.com')) return new Response('indisponível', { status: 503 });
+      return new Response('', { status: 200 });
+    };
+    const r = await fetchB3News({ limit: 10, fetcher: fetcher as typeof fetch });
+    expect(r.sources).toContain('InfoMoney');
+    expect(r.sources).not.toContain('G1 Economia');
+    expect(r.items.length).toBe(2);
+    expect(r.items[0].title).toContain('IPCA-15');
+    expect(r.items[1].url).toBe('https://fonte.test/a');
+    expect(r.items[1].summary).toBe('Resumo A');
+    expect(r.items.every((item) => item.url.startsWith('https://'))).toBe(true);
   });
 });

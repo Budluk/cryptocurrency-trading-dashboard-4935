@@ -17,7 +17,7 @@ function isOriginAllowed(req: Request): boolean {
 
 const BYBIT_API_KEY = Deno.env.get('BYBIT_API_KEY') || '';
 const BYBIT_API_SECRET = Deno.env.get('BYBIT_API_SECRET') || '';
-import { handleTradingChat } from "../_shared/tradingChat.ts";
+import { fetchB3News, handleTradingChat } from "../_shared/tradingChat.ts";
 import { requireAdmin } from "../_shared/requireAdmin.ts";
 import { RISK, BUDGET, checkRiskBudget, riskStatusSnapshot, type RiskBudgetLimits, type RiskBudgetState } from "../_shared/autonomousRisk.ts";
 import { handleExchangeAction } from "../_shared/exchangeGateway.ts";
@@ -958,6 +958,10 @@ async function runAction(action: string, params: any = {}): Promise<any> {
     });
   }
   switch (action) {
+    case 'b3_news': {
+      const news = await fetchB3News({ limit: Math.min(Math.max(Number(params?.limit) || 12, 1), 24) });
+      return { items: news.items, sources: news.sources, fetchedAt: news.fetchedAt };
+    }
     case 'get_balance':
       return await getBalance();
     case 'get_positions':

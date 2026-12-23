@@ -287,7 +287,10 @@ export async function webSearchFetch(query: string): Promise<string> {
       }),
       signal: AbortSignal.timeout(30000),
     });
-    if (!res.ok) return `Busca falhou (HTTP ${res.status}).`;
+    if (!res.ok) {
+      console.warn('[aiRouter] web search HTTP', res.status);
+      return 'Busca web indisponível no momento. Tente novamente mais tarde ou use as outras ferramentas de leitura.';
+    }
     const data = await res.json();
     const answer = data?.choices?.[0]?.message?.content ?? '';
     const citations = Array.isArray(data?.citations) ? `\nFontes: ${data.citations.join(', ')}` : '';

@@ -261,6 +261,7 @@ const TOOLS = [
   fn('get_b3_market', 'Lê cotações RTD do Profit Pro e candles de 1 min de WIN/WDO (B3); somente leitura, sem ordens', { symbol: str, limit: num }, []),
   fn('get_b3_signals', 'Lista os últimos sinais B3 (WIN/WDO) recebidos do TradingView; somente leitura', { limit: num }, []),
   fn('get_b3_paper_trades', 'Lista as simulações paper B3 do usuário e o resultado acumulado; somente leitura', { limit: num }, []),
+  fn('get_b3_news', 'Lista notícias recentes de mercado/B3 de fontes públicas (RSS: InfoMoney, Bora Investir/B3, Money Times, UOL, Folha, G1); somente leitura', { limit: num }, []),
   // New research tools
   fn('web_search', 'Pesquisa na web (notícias, artigos) baseada em uma query.', { query: str }, ['query']),
   fn('fetch_page', 'Recupera o texto puro de uma página web.', { url: str }, ['url']),
@@ -274,7 +275,8 @@ const safe = async (p: Promise<any>) => { try { return { ok: true, data: await p
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
 const decodeEntities = (s: string) => s
   .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-  .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&#x27;/g, "'")
+  .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&nbsp;/g, ' ')
+  .replace(/&#39;/g, "'").replace(/&#x27;/g, "'")
   .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
 
 // Read-only URL fetching must never reach private/metadata networks.
@@ -307,6 +309,136 @@ async function fetchPage(url: string): Promise<string> {
       .replace(/<[^>]+>/g, ' ')
       .replace(/\s+/g, ' ').trim()).slice(0, 12000) || 'Página sem conteúdo textual legível.';
   } catch (e) { return `Não consegui abrir a fonte: ${(e as Error).message}`; }
+}
+
+// ---- Notícias de mercado/B3 (RSS público, somente leitura) ------------------
+// O servidor busca feeds abertos de economia e devolve apenas manchetes
+// normalizadas (nunca corpo de erro ou URL de upstream). Não envia ordem e não
+// passa por IA: o chat só lê e resume com fonte e horário.
+export type B3NewsItem = {
+  title: string;
+  url: string;
+  source: string;
+  publishedAt: string | null;
+  summary: string;
+};
+export const B3_NEWS_FEEDS: { source: string; url: string }[] = [
+  { source: 'InfoMoney', url: 'https://www.infomoney.com.br/feed/' },
+  { source: 'Bora Investir (B3)', url: 'https://borainvestir.b3.com.br/feed/' },
+  { source: 'Money Times', url: 'https://www.moneytimes.com.br/feed/' },
+  { source: 'UOL Economia', url: 'https://rss.uol.com.br/feed/economia.xml' },
+  { source: 'Folha Mercado', url: 'https://feeds.folha.uol.com.br/mercado/rss091.xml' },
+  { source: 'G1 Economia', url: 'https://g1.globo.com/rss/g1/economia/' },
+];
+const B3_NEWS_RELEVANCE = /(ibovespa|bolsa|cambio|dolar|juros|selic|copom|ipca|inflacao|pce|fed|reforma tributaria|fiscal|petroleo|brent|vale|minerio|petrobras|china|wall street|nasdaq|dow jones|s&p|mini.?indice|mini.?dolar|\bwin\b|\bwdo\b|dolar futuro|indice futuro|mercado|bolsas|acoes|divida|orcamento|comercio|atividade|\bpib\b|confianca|emprego|desemprego|tesouro|exportacao|importacao)/;
+
+const normalizeForMatch = (s: string) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+const stripNewsText = (raw: string) => decodeEntities(String(raw ?? '')
+  .replace(/<!\[CDATA\[/g, '').replace(/\]\]>/g, '')
+  .replace(/<[^>]+>/g, ' '))
+  .replace(/<[^>]+>/g, ' ')
+  .replace(/\s+/g, ' ').trim();
+
+const cleanNewsUrl = (raw: string): string => {
+  const url = stripNewsText(raw);
+  // Alguns feeds (ex.: Folha) embrulham o link num redirecionador "*https://...".
+  const star = url.search(/\*https?:\/\//i);
+  return star >= 0 ? url.slice(star + 1) : url;
+};
+
+function isB3MarketNews(item: B3NewsItem): boolean {
+  // Relevância pelo título evita que o rótulo de seção ("Mercado") do feed
+  // faça qualquer matéria de economia geral passar como notícia de B3/câmbio.
+  return B3_NEWS_RELEVANCE.test(normalizeForMatch(item.title));
+}
+
+export function parseRssItems(xml: string, source: string, maxItems = 40): B3NewsItem[] {
+  if (!xml) return [];
+  const blocks = [...xml.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/gi)].map((m) => m[1]);
+  const entries = blocks.length
+    ? blocks
+    : [...xml.matchAll(/<entry(?:\s[^>]*)?>([\s\S]*?)<\/entry>/gi)].map((m) => m[1]);
+  const out: B3NewsItem[] = [];
+  for (const block of entries.slice(0, maxItems)) {
+    const title = stripNewsText(block.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '');
+    if (!title) continue;
+    const rawLink = block.match(/<link[^>]*href=["']([^"']+)["']/i)?.[1]
+      ?? block.match(/<link[^>]*>([\s\S]*?)<\/link>/i)?.[1]
+      ?? block.match(/<guid[^>]*>([\s\S]*?)<\/guid>/i)?.[1]
+      ?? '';
+    const url = cleanNewsUrl(rawLink);
+    if (!isPublicHttpUrl(url)) continue;
+    const rawDate = stripNewsText(
+      block.match(/<(?:pubDate|published|updated|dc:date)>([\s\S]*?)<\/(?:pubDate|published|updated|dc:date)>/i)?.[1] ?? '',
+    );
+    const ts = Date.parse(rawDate);
+    const summary = stripNewsText(
+      block.match(/<(?:description|summary|content:encoded)>([\s\S]*?)<\/(?:description|summary|content:encoded)>/i)?.[1] ?? '',
+    ).slice(0, 220);
+    out.push({
+      title: title.slice(0, 180),
+      url,
+      source,
+      publishedAt: Number.isFinite(ts) ? new Date(ts).toISOString() : null,
+      summary,
+    });
+  }
+  return out;
+}
+
+export function selectB3News(items: B3NewsItem[], limit = 12, maxPerSource = 3): B3NewsItem[] {
+  const seenTitles = new Set<string>();
+  const seenUrls = new Set<string>();
+  const unique: B3NewsItem[] = [];
+  for (const item of items) {
+    const key = normalizeForMatch(item.title).replace(/[^a-z0-9]+/g, ' ').trim();
+    if (!key || seenTitles.has(key) || seenUrls.has(item.url)) continue;
+    seenTitles.add(key);
+    seenUrls.add(item.url);
+    unique.push(item);
+  }
+  unique.sort((x, y) => (Date.parse(y.publishedAt ?? '') || 0) - (Date.parse(x.publishedAt ?? '') || 0));
+  const perSource: Record<string, number> = {};
+  const picked: B3NewsItem[] = [];
+  for (const item of unique) {
+    if (picked.length >= limit) break;
+    if (!isB3MarketNews(item)) continue;
+    if ((perSource[item.source] ?? 0) >= maxPerSource) continue;
+    perSource[item.source] = (perSource[item.source] ?? 0) + 1;
+    picked.push(item);
+  }
+  return picked;
+}
+
+export async function fetchB3News(
+  opts: { limit?: number; timeoutMs?: number; fetcher?: typeof fetch } = {},
+): Promise<{ items: B3NewsItem[]; sources: string[]; fetchedAt: string }> {
+  const limit = Math.min(Math.max(Number(opts.limit) || 12, 1), 24);
+  const fetcher = opts.fetcher ?? fetch;
+  const fetched = await Promise.allSettled(B3_NEWS_FEEDS.map(async (feed) => {
+    const res = await fetcher(feed.url, {
+      headers: { 'User-Agent': UA, Accept: 'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.1' },
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 7000),
+      redirect: 'follow',
+    });
+    if (!res.ok) {
+      console.warn(`[b3-news] ${feed.source}: HTTP ${res.status}`);
+      return { source: feed.source, items: [] as B3NewsItem[], ok: false };
+    }
+    return { source: feed.source, items: parseRssItems(await res.text(), feed.source), ok: true };
+  }));
+  const items: B3NewsItem[] = [];
+  const sources: string[] = [];
+  for (const result of fetched) {
+    if (result.status === 'fulfilled') {
+      if (result.value.ok) sources.push(result.value.source);
+      items.push(...result.value.items);
+    } else {
+      console.warn('[b3-news] feed indisponível:', (result.reason as Error)?.name ?? 'erro');
+    }
+  }
+  return { items: selectB3News(items, limit), sources, fetchedAt: new Date().toISOString() };
 }
 
 async function githubRepo(owner: string, repo: string, path?: string): Promise<string> {
@@ -419,6 +551,16 @@ async function runTool(
     case 'get_b3_market': return await runB3Market(db, a);
     case 'get_b3_signals': return await runB3Signals(db, a);
     case 'get_b3_paper_trades': return await runB3PaperTrades(db, userId, a);
+    case 'get_b3_news': {
+      const r = await fetchB3News({ limit: Math.min(Math.max(Number(a.limit) || 12, 1), 24) });
+      if (!r.sources.length) return { out: 'Não consegui carregar as notícias agora (fontes públicas indisponíveis). Tente novamente em alguns minutos.' };
+      return {
+        out: cut({
+          ...r,
+          aviso: 'Manchetes de fontes públicas via RSS; não é recomendação. Cite fonte e horário e confirme na matéria original.',
+        }),
+      };
+    }
     case 'get_positions': return { out: cut(await safe(exec('get_positions'))) };
     case 'get_balance': return { out: cut(await safe(exec('get_balance'))) };
     case 'get_ticker': {

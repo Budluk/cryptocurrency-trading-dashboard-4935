@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { B3CandlestickChart } from '@/components/B3CandlestickChart';
+import { B3TrendNews } from '@/components/B3TrendNews';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { B3_ASSETS, activeContract, tradingViewSymbol, type B3Asset } from '@/lib/b3Contracts';
@@ -225,6 +226,8 @@ export const B3LiveCharts = () => {
           </div>
         </div>
       </div>
+
+      <B3TrendNews quotes={allQuotes} winSymbol={winSymbol} wdoSymbol={wdoSymbol} enabled={visible} nowMs={nowMs} />
 
       {source === 'profit' ? (
         <div className="grid gap-4 sm:grid-cols-2">
