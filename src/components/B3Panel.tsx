@@ -560,6 +560,7 @@ export const B3Panel = () => {
           </div>
         )}
         <p className="text-xs text-muted-foreground">1 ponto = {brl(info.pointValue)} por contrato</p>
+        </div>
       </div>
     );
   };
