@@ -14,9 +14,13 @@ const NOW = 1_790_000_000_000;
 
 const {
   B3_REFUSAL,
+  b3ActiveContract,
+  b3BacktestEntries,
   b3BridgeFreshness,
   b3ExecutionRefusal,
+  b3PaperEntryCheck,
   b3PointValue,
+  b3SessionOpen,
   describeAction,
   fetchB3News,
   isB3LikeSymbol,
@@ -180,5 +184,56 @@ describe('[tradingChat] B3 somente leitura e recusa de ordem real', () => {
       : new Response('', { status: 200 }));
     const r2 = await fetchB3News({ limit: 5, fetcher: fetcher2 as typeof fetch });
     expect(r2.items[0]?.title).toBe('Petrobras descumpre política de preços');
+  });
+});
+
+describe('[tradingChat] simulação paper de entradas B3', () => {
+  const agora = new Date('2026-12-23T14:00:00Z'); // 11:00 BRT, pregão aberto e fora da janela bloqueada
+  const quote = { symbol: 'WING27', price: 169000, updated_at: agora.toISOString(), quote_time: agora.toISOString() };
+  const candles = Array.from({ length: 40 }, (_, i) => ({
+    bucket_start: new Date(Date.parse('2026-12-23T13:00:00Z') + i * 60000).toISOString(),
+    open: 168500 + i * 5, high: 168510 + i * 5, low: 168490 + i * 5, close: 168500 + i * 5, trades: 100 + i,
+  }));
+
+  test('agenda e sessão B3 em BRT', () => {
+    expect(b3SessionOpen(agora)).toBe(true);
+    expect(b3SessionOpen(new Date('2026-12-23T21:00:00Z'))).toBe(false); // 18:00 BRT, após 17:50
+    expect(b3SessionOpen(new Date('2026-12-24T14:00:00Z'))).toBe(false); // véspera de Natal
+    expect(b3ActiveContract('WIN', agora)).toBe('WING27');
+    expect(b3ActiveContract('WDO', agora)).toBe('WDOF27');
+  });
+
+  test('backtest paper não grava nem envia ordem e respeita o teto de risco', () => {
+    const r = b3BacktestEntries(candles, 'WING27', { strategy: 'cruzamento', capital: 10000 });
+    expect(r.simbolo).toBe('WING27');
+    expect(r.velas).toBe(40);
+    expect(r.candlesInvalidos).toBe(0);
+    expect(r.lacunas).toBe(0);
+    expect(r.entradas + r.abertas).toBeGreaterThanOrEqual(0);
+    expect(r.piorPerdaBrl).toBeLessThanOrEqual(0);
+    expect(r.drawdownMaxBrl).toBeLessThanOrEqual(0);
+    expect(r.aviso).toContain('sem ordens');
+    expect(b3ExecutionRefusal('simulate_b3_entries', { symbol: 'WING27' })).toBeNull();
+    expect(b3ExecutionRefusal('open_b3_paper_trade', { symbol: 'WING27' })).toBeNull();
+    expect(b3ExecutionRefusal('execute_order', { symbol: 'WING27' })).toBe(B3_REFUSAL);
+  });
+
+  test('entrada paper calcula stop/alvo dentro dos limites do painel', () => {
+    const ok = b3PaperEntryCheck({ args: { symbol: 'WING27', side: 'BUY', capital: 10000 }, quote, history: [], now: agora });
+    expect(ok.allowed).toBe(true);
+    if (!ok.allowed) return;
+    expect(ok.preview.stopLoss).toBeLessThan(ok.preview.entryPrice);
+    expect(ok.preview.takeProfit).toBeGreaterThan(ok.preview.entryPrice);
+    expect(ok.preview.riskBrl).toBeLessThanOrEqual(50 + 1e-6);
+    expect(ok.preview.stopPct).toBeLessThanOrEqual(0.5 + 1e-6);
+    expect(describeAction('open_b3_paper_trade', { symbol: 'WING27', side: 'BUY', contracts: 1 })).toContain('paper');
+  });
+
+  test('bloqueia pregão fechado, cotação antiga, stop largo e kill switch', () => {
+    expect(b3PaperEntryCheck({ args: { symbol: 'WING27', side: 'BUY' }, quote, history: [], now: new Date('2026-12-23T21:00:00Z') }).allowed).toBe(false);
+    expect(b3PaperEntryCheck({ args: { symbol: 'WING27', side: 'BUY' }, quote: { ...quote, updated_at: '2026-12-23T10:00:00Z' }, history: [], now: agora }).allowed).toBe(false);
+    expect(b3PaperEntryCheck({ args: { symbol: 'WING27', side: 'BUY', stop_loss: 165000 }, quote, history: [], now: agora }).allowed).toBe(false);
+    const perdas = [1, 2, 3].map((i) => ({ asset: 'WIN', opened_at: agora.toISOString(), closed_at: new Date(agora.getTime() - i * 60000).toISOString(), result_brl: -30, outcome: 'stop' }));
+    expect(b3PaperEntryCheck({ args: { symbol: 'WING27', side: 'BUY' }, quote, history: perdas, now: agora }).allowed).toBe(false);
   });
 });

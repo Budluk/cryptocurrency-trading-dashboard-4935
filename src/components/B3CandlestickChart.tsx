@@ -10,22 +10,28 @@ import {
   type B3Candle,
 } from '@/lib/b3MarketData';
 
-const PADDING = { top: 12, right: 10, bottom: 22, left: 54 };
-const GAP_PRICE_VOLUME = 6;
-const VOLUME_RATIO = 0.18;
+const PADDING = { top: 14, right: 64, bottom: 24, left: 10 };
+const GAP_PRICE_VOLUME = 8;
+const VOLUME_RATIO = 0.16;
+const VOLUME_LABEL_SPACE = 10;
 const MIN_WIDTH = 260;
 const DEFAULT_WIDTH = 640;
 
-const UP_COLOR = 'hsl(var(--success))';
-const DOWN_COLOR = 'hsl(var(--destructive))';
+const UP_COLOR = 'hsl(152 72% 47%)';
+const DOWN_COLOR = 'hsl(352 82% 62%)';
+const NEUTRAL_COLOR = 'hsl(var(--accent))';
 const GRID_COLOR = 'hsl(var(--border))';
 const MUTED_COLOR = 'hsl(var(--muted-foreground))';
 const FOREGROUND_COLOR = 'hsl(var(--foreground))';
+const CARD_COLOR = 'hsl(var(--card))';
+const SECONDARY_COLOR = 'hsl(var(--secondary))';
 
 type Props = {
   candles: B3Candle[];
   /** Nome do ativo/período usado no texto acessível do gráfico. */
   label: string;
+  /** Fechamento anterior (opcional): desenhado como linha de referência. */
+  previousClose?: number | null;
   height?: number;
 };
 
@@ -39,6 +45,7 @@ type Layout = {
   priceTop: number;
   priceBottom: number;
   volumeTop: number;
+  volumeDrawTop: number;
   volumeBottom: number;
   bounds: { min: number; max: number };
   activity: (number | null)[];
@@ -52,7 +59,7 @@ type Layout = {
  * Gráfico de candles em SVG puro (sem dependência nova) para os candles
  * reais de WIN/WDO gravados pelo bridge do Profit Pro. Somente exibição.
  */
-export const B3CandlestickChart = ({ candles, label, height = 288 }: Props) => {
+export const B3CandlestickChart = ({ candles, label, previousClose = null, height = 320 }: Props) => {
   const host = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(DEFAULT_WIDTH);
   const [hover, setHover] = useState<number | null>(null);
@@ -80,16 +87,17 @@ export const B3CandlestickChart = ({ candles, label, height = 288 }: Props) => {
   const plotTop = PADDING.top;
   const plotBottom = height - PADDING.bottom;
   const plotHeight = Math.max(10, plotBottom - plotTop);
-  const volumeHeight = Math.max(12, Math.round(plotHeight * VOLUME_RATIO));
+  const volumeHeight = Math.max(20, Math.round(plotHeight * VOLUME_RATIO));
   const priceTop = plotTop;
   const volumeBottom = plotBottom;
   const volumeTop = volumeBottom - volumeHeight;
+  const volumeDrawTop = volumeTop + VOLUME_LABEL_SPACE;
   const priceBottom = volumeTop - GAP_PRICE_VOLUME;
 
-  const bounds = chartPriceBounds(candles, 0.08) ?? { min: 0, max: 1 };
+  const bounds = chartPriceBounds(candles, 0.1) ?? { min: 0, max: 1 };
   const ticks = chartPriceTicks(bounds, 5);
   const slot = count > 0 ? plotWidth / count : plotWidth;
-  const bodyWidth = Math.max(1, Math.min(14, slot * 0.62));
+  const bodyWidth = Math.max(1.5, Math.min(13, slot * 0.64));
   const activity = candleTradesDelta(candles);
   const maxActivity = Math.max(1, ...activity.map((value) => (value != null && value > 0 ? value : 0)));
 
@@ -103,6 +111,7 @@ export const B3CandlestickChart = ({ candles, label, height = 288 }: Props) => {
     priceTop,
     priceBottom,
     volumeTop,
+    volumeDrawTop,
     volumeBottom,
     bounds,
     activity,
@@ -110,7 +119,8 @@ export const B3CandlestickChart = ({ candles, label, height = 288 }: Props) => {
     xAt: (index) => plotLeft + slot * (index + 0.5),
     yPrice: (value) =>
       priceBottom - ((value - bounds.min) / (bounds.max - bounds.min)) * (priceBottom - priceTop),
-    yActivity: (value) => volumeBottom - (value / maxActivity) * volumeHeight,
+    yActivity: (value) =>
+      volumeBottom - (value / maxActivity) * Math.max(4, volumeBottom - volumeDrawTop),
   };
 
   const multiDay =
@@ -134,6 +144,15 @@ export const B3CandlestickChart = ({ candles, label, height = 288 }: Props) => {
   const rawLow = count > 0 ? Math.min(...candles.map((candle) => candle.low)) : 0;
   const first = candles[0];
   const last = candles[count - 1];
+  const lastUp = last ? last.close >= last.open : true;
+  const lastColor = last ? (lastUp ? UP_COLOR : DOWN_COLOR) : NEUTRAL_COLOR;
+  const lastY = last ? layout.yPrice(last.close) : 0;
+  const prevCloseInRange =
+    previousClose != null && previousClose > 0 && previousClose >= bounds.min && previousClose <= bounds.max
+      ? previousClose
+      : null;
+  const prevCloseY = prevCloseInRange != null ? layout.yPrice(prevCloseInRange) : null;
+
   const chartLabel =
     count > 0
       ? `${label}: ${count} candles de ${formatB3Price(first.open)} (${brtDateTime(first.bucketStart)}) ` +
@@ -165,9 +184,25 @@ export const B3CandlestickChart = ({ candles, label, height = 288 }: Props) => {
         onMouseMove={handleMove}
         onMouseLeave={() => setHover(null)}
       >
-        {/* Grade e eixo de preço */}
+        {/* Grade horizontal, eixo de preço (à direita) e linhas de tempo */}
+        {timeTickIndexes.map((index) => {
+          const x = layout.xAt(index);
+          return (
+            <line
+              key={`vgrid-${index}`}
+              x1={x}
+              x2={x}
+              y1={priceTop}
+              y2={volumeBottom}
+              stroke={GRID_COLOR}
+              strokeOpacity={0.28}
+              strokeDasharray="2 4"
+            />
+          );
+        })}
         {ticks.map((tick) => {
           const y = layout.yPrice(tick);
+          const hideLabel = last != null && Math.abs(y - lastY) < 11;
           return (
             <g key={tick}>
               <line
@@ -176,32 +211,84 @@ export const B3CandlestickChart = ({ candles, label, height = 288 }: Props) => {
                 y1={y}
                 y2={y}
                 stroke={GRID_COLOR}
-                strokeOpacity={0.55}
-                strokeDasharray="2 3"
+                strokeOpacity={0.5}
+                strokeDasharray="2 4"
               />
-              <text
-                x={plotLeft - 6}
-                y={y + 3.5}
-                textAnchor="end"
-                fontSize={10}
-                fill={MUTED_COLOR}
-                className="tabular-nums"
-              >
-                {formatB3Price(tick)}
-              </text>
+              {!hideLabel && (
+                <text
+                  x={plotRight + 6}
+                  y={y + 3.5}
+                  textAnchor="start"
+                  fontSize={10}
+                  fill={MUTED_COLOR}
+                  className="tabular-nums"
+                >
+                  {formatB3Price(tick)}
+                </text>
+              )}
             </g>
           );
         })}
 
-        {/* Separador do painel de atividade */}
+        {/* Fechamento anterior (referência) */}
+        {prevCloseY != null && (
+          <g pointerEvents="none">
+            <line
+              x1={plotLeft}
+              x2={plotRight}
+              y1={prevCloseY}
+              y2={prevCloseY}
+              stroke={MUTED_COLOR}
+              strokeOpacity={0.55}
+              strokeDasharray="4 4"
+            />
+            <text
+              x={plotLeft + 4}
+              y={prevCloseY - 5}
+              fontSize={9}
+              fill={MUTED_COLOR}
+              stroke={CARD_COLOR}
+              strokeWidth={3}
+              paintOrder="stroke"
+            >
+              Fech. ant. {formatB3Price(prevCloseInRange ?? 0)}
+            </text>
+          </g>
+        )}
+
+        {/* Separador e rótulo do painel de atividade */}
         <line
           x1={plotLeft}
           x2={plotRight}
-          y1={volumeBottom}
-          y2={volumeBottom}
+          y1={volumeTop}
+          y2={volumeTop}
           stroke={GRID_COLOR}
-          strokeOpacity={0.8}
+          strokeOpacity={0.7}
         />
+        <text
+          x={plotLeft + 2}
+          y={volumeTop + 8}
+          fontSize={8}
+          letterSpacing="0.08em"
+          fill={MUTED_COLOR}
+          opacity={0.75}
+          pointerEvents="none"
+        >
+          NEGÓCIOS
+        </text>
+
+        {/* Faixa de destaque do candle sob o cursor */}
+        {activeIndex != null && (
+          <rect
+            x={plotLeft + slot * activeIndex}
+            y={priceTop}
+            width={slot}
+            height={volumeBottom - priceTop}
+            fill={FOREGROUND_COLOR}
+            opacity={0.045}
+            pointerEvents="none"
+          />
+        )}
 
         {/* Candles + barras de negócios por candle */}
         {candles.map((candle, index) => {
@@ -214,21 +301,24 @@ export const B3CandlestickChart = ({ candles, label, height = 288 }: Props) => {
           const delta = activity[index];
           const barTop = delta != null && delta > 0 ? layout.yActivity(delta) : null;
           const highlighted = activeIndex === index;
+          const dimmed = activeIndex != null && !highlighted;
           return (
-            <g key={candle.bucketStart} opacity={activeIndex == null || highlighted ? 1 : 0.82}>
+            <g key={candle.bucketStart} opacity={dimmed ? 0.42 : 1} className="transition-opacity duration-150">
               <line
                 x1={x}
                 x2={x}
                 y1={layout.yPrice(candle.high)}
                 y2={layout.yPrice(candle.low)}
                 stroke={color}
-                strokeWidth={1}
+                strokeWidth={1.1}
+                strokeLinecap="round"
               />
               <rect
                 x={x - bodyWidth / 2}
                 y={bodyTop}
                 width={bodyWidth}
                 height={bodyHeight}
+                rx={Math.min(1, bodyWidth / 3)}
                 fill={color}
               />
               {barTop != null && (
@@ -237,13 +327,49 @@ export const B3CandlestickChart = ({ candles, label, height = 288 }: Props) => {
                   y={barTop}
                   width={bodyWidth}
                   height={Math.max(1, volumeBottom - barTop)}
+                  rx={Math.min(1, bodyWidth / 3)}
                   fill={color}
-                  opacity={0.45}
+                  opacity={highlighted ? 0.9 : 0.5}
                 />
               )}
             </g>
           );
         })}
+
+        {/* Linha do último preço + etiqueta no eixo direito */}
+        {last != null && (
+          <g pointerEvents="none">
+            <line
+              x1={plotLeft}
+              x2={plotRight}
+              y1={lastY}
+              y2={lastY}
+              stroke={lastColor}
+              strokeOpacity={0.5}
+              strokeDasharray="2 3"
+            />
+            <circle cx={layout.xAt(count - 1)} cy={lastY} r={2.5} fill={lastColor} />
+            <rect
+              x={plotRight + 3}
+              y={lastY - 8}
+              width={PADDING.right - 6}
+              height={16}
+              rx={3}
+              fill={lastColor}
+            />
+            <text
+              x={plotRight + 3 + (PADDING.right - 6) / 2}
+              y={lastY + 3.5}
+              textAnchor="middle"
+              fontSize={9.5}
+              fontWeight={700}
+              fill="hsl(var(--background))"
+              className="tabular-nums"
+            >
+              {formatB3Price(last.close)}
+            </text>
+          </g>
+        )}
 
         {/* Eixo de tempo */}
         {timeTickIndexes.map((index) => {
@@ -251,12 +377,12 @@ export const B3CandlestickChart = ({ candles, label, height = 288 }: Props) => {
           const text =
             (multiDay ? `${brtDayMonth(candles[index].bucketStart)} ` : '') +
             brtTime(candles[index].bucketStart);
-          const anchor = x < plotLeft + 28 ? 'start' : x > plotRight - 28 ? 'end' : 'middle';
+          const anchor = index === 0 ? 'start' : index === count - 1 ? 'end' : 'middle';
           return (
             <text
               key={`${index}-${candles[index].bucketStart}`}
               x={anchor === 'start' ? plotLeft : anchor === 'end' ? plotRight : x}
-              y={height - 6}
+              y={height - 7}
               textAnchor={anchor}
               fontSize={10}
               fill={MUTED_COLOR}
@@ -276,18 +402,68 @@ export const B3CandlestickChart = ({ candles, label, height = 288 }: Props) => {
               y1={priceTop}
               y2={volumeBottom}
               stroke={FOREGROUND_COLOR}
-              strokeOpacity={0.4}
+              strokeOpacity={0.35}
               strokeDasharray="3 3"
             />
+            <line
+              x1={plotLeft}
+              x2={plotRight}
+              y1={layout.yPrice(activeCandle.close)}
+              y2={layout.yPrice(activeCandle.close)}
+              stroke={FOREGROUND_COLOR}
+              strokeOpacity={0.25}
+              strokeDasharray="3 3"
+            />
+            {/* Etiqueta de preço do cursor no eixo direito */}
+            <rect
+              x={plotRight + 3}
+              y={layout.yPrice(activeCandle.close) - 8}
+              width={PADDING.right - 6}
+              height={16}
+              rx={3}
+              fill={SECONDARY_COLOR}
+              stroke={GRID_COLOR}
+            />
+            <text
+              x={plotRight + 3 + (PADDING.right - 6) / 2}
+              y={layout.yPrice(activeCandle.close) + 3.5}
+              textAnchor="middle"
+              fontSize={9.5}
+              fontWeight={600}
+              fill={FOREGROUND_COLOR}
+              className="tabular-nums"
+            >
+              {formatB3Price(activeCandle.close)}
+            </text>
+            {/* Etiqueta de horário do cursor no eixo inferior */}
             {(() => {
-              const tipWidth = 174;
-              const tipHeight = 64;
+              const tagWidth = 82;
               const candleX = layout.xAt(activeIndex);
-              const preferredX = candleX + 12;
-              const tipX =
-                preferredX + tipWidth > plotRight
-                  ? Math.max(plotLeft, candleX - tipWidth - 12)
-                  : preferredX;
+              const tagX = Math.min(Math.max(plotLeft, candleX - tagWidth / 2), plotRight - tagWidth);
+              return (
+                <g>
+                  <rect x={tagX} y={height - 19} width={tagWidth} height={15} rx={3} fill={SECONDARY_COLOR} stroke={GRID_COLOR} />
+                  <text
+                    x={tagX + tagWidth / 2}
+                    y={height - 8.5}
+                    textAnchor="middle"
+                    fontSize={9}
+                    fontWeight={600}
+                    fill={FOREGROUND_COLOR}
+                    className="tabular-nums"
+                  >
+                    {brtDateTime(activeCandle.bucketStart)}
+                  </text>
+                </g>
+              );
+            })()}
+            {(() => {
+              const tipWidth = Math.min(206, Math.max(160, plotWidth - 8));
+              const tipHeight = 80;
+              const candleX = layout.xAt(activeIndex);
+              const preferredX =
+                candleX + 12 + tipWidth <= plotRight ? candleX + 12 : candleX - tipWidth - 12;
+              const tipX = Math.min(Math.max(plotLeft, preferredX), plotRight - tipWidth);
               const tipY = priceTop + 4;
               const deltaText =
                 activeActivity != null
@@ -295,6 +471,14 @@ export const B3CandlestickChart = ({ candles, label, height = 288 }: Props) => {
                   : activeCandle.trades != null
                     ? `Negócios (acum.): ${activeCandle.trades.toLocaleString('pt-BR')}`
                     : 'Negócios: —';
+              const candleVar =
+                activeCandle.open > 0 ? ((activeCandle.close - activeCandle.open) / activeCandle.open) * 100 : 0;
+              const candleUp = activeCandle.close >= activeCandle.open;
+              const varColor = candleUp ? UP_COLOR : DOWN_COLOR;
+              const labelX = tipX + 10;
+              const leftValX = tipX + tipWidth / 2 - 8;
+              const rightLabelX = tipX + tipWidth / 2 + 4;
+              const rightValX = tipX + tipWidth - 10;
               return (
                 <g>
                   <rect
@@ -302,22 +486,45 @@ export const B3CandlestickChart = ({ candles, label, height = 288 }: Props) => {
                     y={tipY}
                     width={tipWidth}
                     height={tipHeight}
-                    rx={6}
-                    fill="hsl(var(--card))"
+                    rx={8}
+                    fill={CARD_COLOR}
+                    fillOpacity={0.97}
                     stroke={GRID_COLOR}
-                    strokeOpacity={0.9}
                   />
-                  <text x={tipX + 8} y={tipY + 15} fontSize={10} fontWeight={600} fill={FOREGROUND_COLOR}>
+                  <circle cx={labelX + 3} cy={tipY + 13} r={3} fill={varColor} />
+                  <text x={labelX + 10} y={tipY + 16.5} fontSize={10} fontWeight={600} fill={FOREGROUND_COLOR}>
                     {brtDateTime(activeCandle.bucketStart)} (BRT)
                   </text>
-                  <text x={tipX + 8} y={tipY + 29} fontSize={10} fill={FOREGROUND_COLOR} className="tabular-nums">
-                    A {formatB3Price(activeCandle.open)}  F {formatB3Price(activeCandle.close)}
+                  <text
+                    x={tipX + tipWidth - 10}
+                    y={tipY + 16.5}
+                    textAnchor="end"
+                    fontSize={10}
+                    fontWeight={600}
+                    fill={varColor}
+                    className="tabular-nums"
+                  >
+                    {`${candleVar > 0 ? '+' : ''}${candleVar.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`}
                   </text>
-                  <text x={tipX + 8} y={tipY + 42} fontSize={10} fill={FOREGROUND_COLOR} className="tabular-nums">
-                    M {formatB3Price(activeCandle.high)}  m {formatB3Price(activeCandle.low)}
+                  <line x1={labelX} x2={tipX + tipWidth - 10} y1={tipY + 24} y2={tipY + 24} stroke={GRID_COLOR} strokeOpacity={0.7} />
+                  <text x={labelX} y={tipY + 39} fontSize={9.5} fill={MUTED_COLOR}>Abertura</text>
+                  <text x={leftValX} y={tipY + 39} textAnchor="end" fontSize={10} fill={FOREGROUND_COLOR} className="tabular-nums">
+                    {formatB3Price(activeCandle.open)}
                   </text>
-                  <text x={tipX + 8} y={tipY + 55} fontSize={10} fill={MUTED_COLOR} className="tabular-nums">
-                    {deltaText}
+                  <text x={rightLabelX} y={tipY + 39} fontSize={9.5} fill={MUTED_COLOR}>Fech.</text>
+                  <text x={rightValX} y={tipY + 39} textAnchor="end" fontSize={10} fill={FOREGROUND_COLOR} className="tabular-nums">
+                    {formatB3Price(activeCandle.close)}
+                  </text>
+                  <text x={labelX} y={tipY + 53} fontSize={9.5} fill={MUTED_COLOR}>Máxima</text>
+                  <text x={leftValX} y={tipY + 53} textAnchor="end" fontSize={10} fill={FOREGROUND_COLOR} className="tabular-nums">
+                    {formatB3Price(activeCandle.high)}
+                  </text>
+                  <text x={rightLabelX} y={tipY + 53} fontSize={9.5} fill={MUTED_COLOR}>Mín.</text>
+                  <text x={rightValX} y={tipY + 53} textAnchor="end" fontSize={10} fill={FOREGROUND_COLOR} className="tabular-nums">
+                    {formatB3Price(activeCandle.low)}
+                  </text>
+                  <text x={labelX} y={tipY + 69} fontSize={9.5} fill={MUTED_COLOR} className="tabular-nums">
+                    {deltaText.length > 34 ? `${deltaText.slice(0, 33)}…` : deltaText}
                   </text>
                 </g>
               );

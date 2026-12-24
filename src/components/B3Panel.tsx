@@ -22,7 +22,7 @@ import {
 } from '@/lib/b3PaperRemote';
 import { signalFreshness } from '@/lib/dataFreshness';
 import { B3LiveCharts } from '@/components/B3LiveCharts';
-import { ArrowUpRight, ArrowDownRight, RefreshCw, FlaskConical, Wallet, PlayCircle, X, Bell, BellOff, BellRing } from 'lucide-react';
+import { ArrowUpRight, ArrowDownRight, RefreshCw, FlaskConical, Wallet, PlayCircle, X, Bell, BellOff, BellRing, BarChart3 } from 'lucide-react';
 
 type Row = { id: string; symbol: string; side: string; price: number; confidence: number; stop_loss: number | null; take_profit: number | null; created_at: string; executed: boolean };
 
@@ -453,42 +453,63 @@ export const B3Panel = () => {
     const openSl = openSimulation?.stopLoss != null ? pointsAndValue(asset, openSimulation.entryPrice, openSimulation.stopLoss) : null;
     const openTp = openSimulation?.takeProfit != null ? pointsAndValue(asset, openSimulation.entryPrice, openSimulation.takeProfit) : null;
     const expiry = contractExpiry(asset, new Date(now));
+    const sideTone = last?.side === 'BUY' ? 'text-success' : last?.side === 'SELL' ? 'text-destructive' : 'text-muted-foreground';
+    const sideBg = last?.side === 'BUY' ? 'bg-success/10 border-success/30' : last?.side === 'SELL' ? 'bg-destructive/10 border-destructive/30' : 'bg-secondary/40 border-border';
     return (
-      <div key={asset} aria-label={`Sinal pré-entrada ${info.name}`} className="rounded-lg border border-border p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <p className="text-sm text-muted-foreground">{info.name}</p>
-            <p className="text-lg font-semibold">{activeContract(asset, new Date(now)) ?? '—'}</p>
+      <div key={asset} aria-label={`Sinal pré-entrada ${info.name}`} className="overflow-hidden rounded-lg border border-border bg-secondary/10">
+        <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-secondary/20 px-4 py-3">
+          <div className="flex items-center gap-2.5">
+            <span className="grid h-8 w-8 place-items-center rounded-md bg-background text-[10px] font-bold tracking-wide text-foreground/80 ring-1 ring-border">
+              {asset}
+            </span>
+            <div>
+              <p className="text-sm font-medium leading-tight">{info.name}</p>
+              <p className="text-xs tabular-nums text-muted-foreground">{activeContract(asset, new Date(now)) ?? '—'}</p>
+            </div>
           </div>
-          <Badge variant="outline" className="shrink-0">Sem execução</Badge>
+          <Badge variant="outline" className="shrink-0 text-[10px]">Sem execução</Badge>
         </div>
+        <div className="space-y-3 p-4">
         {expiry && expiry.daysLeft <= 3 && (
           <p className={`text-xs ${expiry.daysLeft <= 1 ? 'text-warning' : 'text-muted-foreground'}`} role="status">
             {expiry.daysLeft === 0 ? 'Último dia deste contrato.' : `Contrato vence em ${expiry.daysLeft} dia${expiry.daysLeft > 1 ? 's' : ''}.`}
           </p>
         )}
-        {last && (freshness !== 'recent' || !open || error) && <p role="status" className="text-xs text-warning">
+        {last && (freshness !== 'recent' || !open || error) && <p role="status" className="rounded-md border border-warning/30 bg-warning/5 px-2 py-1.5 text-xs text-warning">
           {error ? 'Atualização indisponível — mostrando o último sinal recebido.' : !open ? 'Pregão fechado — sinal histórico, não é uma entrada atual.' : freshness === 'invalid' ? 'Horário do sinal inválido — não use como entrada atual.' : 'Sinal com mais de 5 minutos — preço antigo, não use como entrada atual.'}
         </p>}
-        <div role="status" aria-live="polite" className="space-y-1 border-y border-border py-3">
-          <p className="text-xs text-muted-foreground">Último sinal pré-entrada</p>
-          {last ? (
-            <p className={`flex items-center gap-2 text-xl font-semibold ${last.side === 'BUY' ? 'text-success' : 'text-destructive'}`}>
-              {last.side === 'BUY' ? <ArrowUpRight aria-hidden="true" className="h-6 w-6 shrink-0" /> : <ArrowDownRight aria-hidden="true" className="h-6 w-6 shrink-0" />}
-              {last.side === 'BUY' ? 'Compra' : 'Venda'}
-            </p>
-          ) : <p className="text-sm text-muted-foreground">{isLoading ? 'Carregando…' : error ? 'Sinais indisponíveis' : 'Aguardando sinal'}</p>}
+        <div role="status" aria-live="polite" className={`rounded-lg border px-3 py-3 ${sideBg}`}>
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Último sinal pré-entrada</p>
+              {last ? (
+                <p className={`mt-1 flex items-center gap-2 text-xl font-semibold ${sideTone}`}>
+                  {last.side === 'BUY' ? <ArrowUpRight aria-hidden="true" className="h-5 w-5 shrink-0" /> : <ArrowDownRight aria-hidden="true" className="h-5 w-5 shrink-0" />}
+                  {last.side === 'BUY' ? 'Compra' : 'Venda'}
+                </p>
+              ) : <p className="mt-1 text-sm text-muted-foreground">{isLoading ? 'Carregando…' : error ? 'Sinais indisponíveis' : 'Aguardando sinal'}</p>}
+            </div>
+            {last && (
+              <div className="text-right">
+                <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Entrada</p>
+                <p className="mt-1 text-lg font-semibold tabular-nums">{last.price.toLocaleString('pt-BR')}</p>
+              </div>
+            )}
+          </div>
         </div>
         {last ? (
-          <dl className="grid grid-cols-2 gap-2 text-sm tabular-nums">
-            <dt className="text-muted-foreground">Entrada</dt><dd className="text-right font-medium">{last.price.toLocaleString('pt-BR')}</dd>
-            <dt className="text-muted-foreground">Saída stop</dt>
-            <dd className="text-right">{sl && last.stop_loss != null ? `${last.stop_loss.toLocaleString('pt-BR')} · ${sl.points.toLocaleString('pt-BR')} pts · ${brl(-sl.brl)}/contrato` : '—'}</dd>
-            <dt className="text-muted-foreground">Saída alvo</dt>
-            <dd className="text-right">{tp && last.take_profit != null ? `${last.take_profit.toLocaleString('pt-BR')} · ${tp.points.toLocaleString('pt-BR')} pts · ${brl(tp.brl)}/contrato` : '—'}</dd>
-            <dt className="text-muted-foreground">Risco : retorno</dt><dd className="text-right">{signalRr != null ? `1 : ${signalRr.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}` : '—'}</dd>
-            <dt className="text-muted-foreground">Confiança</dt><dd className="text-right">{last.confidence}%</dd>
-            <dt className="text-muted-foreground">Recebido</dt><dd className="text-right">{time(last.created_at)}</dd>
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-sm tabular-nums">
+            <div className="flex items-baseline justify-between gap-2 border-b border-border/40 pb-1"><dt className="text-muted-foreground">Saída stop</dt>
+            <dd className="text-right">{sl && last.stop_loss != null ? `${last.stop_loss.toLocaleString('pt-BR')}` : '—'}</dd></div>
+            <div className="flex items-baseline justify-between gap-2 border-b border-border/40 pb-1"><dt className="text-muted-foreground">Saída alvo</dt>
+            <dd className="text-right">{tp && last.take_profit != null ? `${last.take_profit.toLocaleString('pt-BR')}` : '—'}</dd></div>
+            <div className="flex items-baseline justify-between gap-2"><dt className="text-muted-foreground">Risco</dt>
+            <dd className="text-right text-destructive/90">{sl && last.stop_loss != null ? `${sl.points.toLocaleString('pt-BR')} pts · ${brl(-sl.brl)}` : '—'}</dd></div>
+            <div className="flex items-baseline justify-between gap-2"><dt className="text-muted-foreground">Alvo</dt>
+            <dd className="text-right text-success/90">{tp && last.take_profit != null ? `${tp.points.toLocaleString('pt-BR')} pts · ${brl(tp.brl)}` : '—'}</dd></div>
+            <div className="flex items-baseline justify-between gap-2 border-t border-border/40 pt-1"><dt className="text-muted-foreground">R:R</dt><dd className="text-right">{signalRr != null ? `1 : ${signalRr.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}` : '—'}</dd></div>
+            <div className="flex items-baseline justify-between gap-2 border-t border-border/40 pt-1"><dt className="text-muted-foreground">Confiança</dt><dd className="text-right">{last.confidence}%</dd></div>
+            <div className="col-span-2 flex items-baseline justify-between gap-2 text-xs"><dt className="text-muted-foreground">Recebido</dt><dd className="text-right text-muted-foreground">{time(last.created_at)}</dd></div>
           </dl>
         ) : null}
         <Button
@@ -553,8 +574,13 @@ export const B3Panel = () => {
 
   return (
     <Card aria-label="Mini índice e mini dólar" className="workspace-card">
-      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <CardTitle className="text-lg">Mini índice e mini dólar</CardTitle>
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-4">
+        <CardTitle className="flex items-center gap-2 text-lg">
+          <span className="grid h-8 w-8 place-items-center rounded-md bg-primary/10 text-primary ring-1 ring-primary/20" aria-hidden="true">
+            <BarChart3 className="h-4 w-4" />
+          </span>
+          Mini índice e mini dólar
+        </CardTitle>
         <div className="flex items-center gap-2">
           <Badge variant="outline">{open ? 'Pregão aberto' : 'Pregão fechado'} · 09:00–17:50</Badge>
           <Badge variant={b3Demo ? 'outline' : 'destructive'}>{b3Demo ? 'Demo' : 'Conta real'}</Badge>
@@ -589,7 +615,7 @@ export const B3Panel = () => {
           </Button>
         </div>
       </CardHeader>
-      <CardContent className="space-y-5">
+      <CardContent className="space-y-5 pt-5">
         <B3LiveCharts />
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
           <span>{dataUpdatedAt ? `Última consulta: ${time(new Date(dataUpdatedAt).toISOString())}` : 'Sem consulta concluída'} · preço do sinal, não cotação ao vivo</span>

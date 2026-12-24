@@ -25,6 +25,8 @@ const json = (d: unknown, status = 200) => new Response(JSON.stringify(d), { sta
 // e carrega os argumentos exatos da ação proposta, que são revalidados pelos
 // gates no instante da confirmação.
 const EXEC_TOOLS = new Set(['execute_order', 'execute_close', 'execute_set_stop']);
+/** Ações que exigem confirmação assinada; inclui a entrada paper B3. */
+const CONFIRM_TOOLS = new Set([...EXEC_TOOLS, 'open_b3_paper_trade']);
 const CONFIRM_TTL_MS = 5 * 60 * 1000;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -75,6 +77,9 @@ export function describeAction(name: string, a: Record<string, unknown>): string
   }
   if (name === 'execute_close') return `FECHAR ${a.qty} ${a.symbol} (${a.side === 'Buy' ? 'comprada' : 'vendida'})`;
   if (name === 'execute_set_stop') return `AJUSTAR ${a.symbol}${a.stopLoss ? ' SL ' + a.stopLoss : ''}${a.takeProfit ? ' TP ' + a.takeProfit : ''}`;
+  if (name === 'open_b3_paper_trade') {
+    return `SIMULAR ENTRADA ${String(a.side ?? '').toUpperCase() === 'SELL' ? 'VENDA' : 'COMPRA'} ${a.contracts ?? 1}x ${a.symbol} (paper, sem ordem real)`;
+  }
   return name;
 }
 
@@ -96,7 +101,7 @@ export async function verifyConfirmationToken(
   if (!equalSig(sig, b64url(await hmac(key, payload)))) return null;
   try {
     const c = JSON.parse(dec.decode(unb64url(payload)));
-    if (!c || c.u !== userId || !EXEC_TOOLS.has(c.tool)) return null;
+    if (!c || c.u !== userId || !CONFIRM_TOOLS.has(c.tool)) return null;
     if (!c.args || typeof c.args !== 'object' || Array.isArray(c.args)) return null;
     if (!Number.isFinite(c.exp) || c.exp <= now || c.exp > now + CONFIRM_TTL_MS + 1000) return null;
     return c as ConfirmPayload;
@@ -110,8 +115,9 @@ export async function verifyConfirmationToken(
 // de tocar na Bybit ou gerar pedido de confirmação.
 export const B3_REFUSAL =
   'RECUSADO: ordens reais da B3 (WIN/WDO) não estão habilitadas neste chat. ' +
-  'Nenhuma ordem foi enviada. O chat só consulta cotações/candles do Profit Pro, sinais e simulações paper; ' +
-  'para simular use o botão "Simular entrada" no painel B3 do app. ' +
+  'Nenhuma ordem foi enviada. O chat consulta cotações/candles do Profit Pro, sinais e notícias, ' +
+  'simula entradas sobre candles reais (simulate_b3_entries) e registra simulação paper com confirmação ' +
+  '(open_b3_paper_trade) — nunca ordem real. ' +
   'Ordem real automática exigiria ProfitDLL/licença da Nelogica; por enquanto o envio precisa ser manual no Profit Pro.';
 
 export function isB3LikeSymbol(symbol: unknown): boolean {
@@ -141,6 +147,325 @@ export function b3BridgeFreshness(updatedAt: unknown, now = Date.now()): { bridg
   if (!Number.isFinite(t)) return { bridgeActive: false, ageSeconds: null };
   const ageSeconds = Math.max(0, Math.round((now - t) / 1000));
   return { bridgeActive: ageSeconds <= 90, ageSeconds };
+}
+
+// ---- Regras B3 espelhadas do painel (src/lib/b3Contracts.ts e b3Paper.ts) -----
+// Tudo abaixo é paper: nenhuma ordem é enviada nem gravada como execução real.
+const B3_HOLIDAYS = new Set([
+  '2026-01-01', '2026-02-16', '2026-02-17', '2026-04-03', '2026-04-21', '2026-05-01',
+  '2026-06-04', '2026-09-07', '2026-10-12', '2026-11-02', '2026-11-20',
+  '2026-12-24', '2026-12-25', '2026-12-31',
+  '2027-01-01', '2027-02-08', '2027-02-09', '2027-03-26', '2027-04-21', '2027-05-01',
+  '2027-05-27', '2027-09-07', '2027-10-12', '2027-11-02', '2027-11-15', '2027-11-20',
+  '2027-12-24', '2027-12-25', '2027-12-31',
+  '2028-01-01', '2028-02-28', '2028-02-29', '2028-04-14', '2028-04-21', '2028-05-01',
+  '2028-06-15', '2028-09-07', '2028-10-12', '2028-11-02', '2028-11-15', '2028-11-20',
+  '2028-12-24', '2028-12-25', '2028-12-31',
+  '2029-01-01', '2029-02-12', '2029-02-13', '2029-03-30', '2029-04-21', '2029-05-01',
+  '2029-05-31', '2029-09-07', '2029-10-12', '2029-11-02', '2029-11-15', '2029-11-20',
+  '2029-12-24', '2029-12-25', '2029-12-31',
+]);
+const B3_LATE_OPEN_DAYS = new Set(['2026-02-18', '2027-02-10', '2028-03-01', '2029-02-14']);
+const B3_BLOCKED_UTC_HOURS = new Set([0, 13, 21]);
+const B3_RISK_PER_TRADE = 0.005;
+const B3_MAX_STOP_PCT = 0.005;
+const B3_DAILY_LOSS_PCT = 2;
+const B3_MIN_CONFIDENCE = 80;
+
+export function b3BrtParts(now = new Date()): { day: string; minute: number } {
+  const d = now instanceof Date ? now : new Date(now);
+  if (Number.isNaN(d.getTime())) return { day: '', minute: NaN };
+  const p = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(d);
+  const g = (t: string) => p.find((x) => x.type === t)?.value ?? '';
+  return { day: `${g('year')}-${g('month')}-${g('day')}`, minute: Number(g('hour')) * 60 + Number(g('minute')) };
+}
+
+export function b3SessionOpen(now = new Date()): boolean {
+  const { day, minute } = b3BrtParts(now);
+  const weekday = new Date(`${day}T12:00:00Z`).getUTCDay();
+  if (weekday < 1 || weekday > 5 || B3_HOLIDAYS.has(day)) return false;
+  return minute >= (B3_LATE_OPEN_DAYS.has(day) ? 780 : 540) && minute <= 1070;
+}
+
+export function b3ActiveContract(asset: 'WIN' | 'WDO', now = new Date()): string | null {
+  const day = b3BrtParts(now).day;
+  return B3_CONTRACTS.find((c) =>
+    c.ativo && c.symbol.startsWith(asset) && day >= c.validFrom && day <= c.expiresAt,
+  )?.symbol ?? null;
+}
+
+export function b3RoundToTick(asset: 'WIN' | 'WDO', price: number): number {
+  return asset === 'WIN' ? Math.round(price / 5) * 5 : Math.round(price * 2) / 2;
+}
+
+const b3AssetOf = (symbol: string): 'WIN' | 'WDO' => symbol.startsWith('WDO') ? 'WDO' : 'WIN';
+const b3Mean = (a: number[]) => a.reduce((s, v) => s + v, 0) / (a.length || 1);
+const b3Std = (a: number[]) => { const m = b3Mean(a); return Math.sqrt(b3Mean(a.map((v) => (v - m) ** 2))); };
+function b3Ema(values: number[], period: number): number[] {
+  const k = 2 / (period + 1);
+  let e = values[0] ?? 0;
+  return values.map((v) => (e = v * k + e * (1 - k)));
+}
+const b3Num = (v: unknown): number | null => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+
+export type B3BacktestTrade = {
+  side: 'BUY' | 'SELL'; entrada: number; stop: number; alvo: number; contratos: number;
+  abertura: string; fechamento: string; resultado: 'target' | 'stop' | 'open';
+  pontos: number; brl: number; riscoPorContrato: number; ambiguo: boolean;
+};
+
+/**
+ * Backtest determinístico de entradas paper sobre candles reais de 1 min.
+ * Uma posição por vez, stop primeiro se stop e alvo tocarem no mesmo candle,
+ * risco de 0,5% do capital, stop máximo de 0,5% do preço e kill switch de 3 perdas.
+ */
+export function b3BacktestEntries(
+  candles: any[], symbol: string,
+  opts: { strategy?: unknown; stopPoints?: unknown; rr?: unknown; capital?: unknown; limit?: unknown } = {},
+) {
+  const asset = b3AssetOf(symbol);
+  const pv = b3PointValue(symbol) ?? (asset === 'WIN' ? 0.2 : 10);
+  const limit = Math.min(Math.max(b3Num(opts.limit) ?? 120, 30), 500);
+  const rows = [...(candles ?? [])]
+    .filter((c) => [c?.open, c?.high, c?.low, c?.close].every((v) => (b3Num(v) ?? 0) > 0))
+    .sort((a, b) => String(a.bucket_start).localeCompare(String(b.bucket_start)))
+    .slice(-limit);
+  const strategy = ['breakout', 'pullback', 'cruzamento', 'reversao'].includes(String(opts.strategy))
+    ? String(opts.strategy) : 'pullback';
+  const rr = Math.min(Math.max(b3Num(opts.rr) ?? 2, 1), 4);
+  const capital = Math.min(Math.max(b3Num(opts.capital) ?? 10000, 1000), 10_000_000);
+  const stopBase = Math.max(b3Num(opts.stopPoints) ?? (asset === 'WIN' ? 150 : 3), asset === 'WIN' ? 5 : 0.5);
+  const closes = rows.map((c) => Number(c.close));
+  const ema5 = b3Ema(closes, 5);
+  const ema20 = b3Ema(closes, 20);
+  let lacunas = 0, candlesInvalidos = 0;
+  for (let i = 1; i < rows.length; i++) {
+    const d = (Date.parse(rows[i].bucket_start) - Date.parse(rows[i - 1].bucket_start)) / 60000;
+    if (!Number.isFinite(d) || d !== 1) lacunas++;
+    const c = rows[i];
+    if (!(Number(c.high) >= Math.max(Number(c.open), Number(c.close)) &&
+          Number(c.low) <= Math.min(Number(c.open), Number(c.close)))) candlesInvalidos++;
+  }
+
+  const trades: B3BacktestTrade[] = [];
+  let cooldownUntil = -1, streak = 0, kills = 0, dailyBrl = 0, dailyHalted = false;
+  let day = rows.length ? b3BrtParts(new Date(rows[0].bucket_start)).day : '';
+  for (let i = 21; i < rows.length - 1 && !dailyHalted; i++) {
+    const rowDay = b3BrtParts(new Date(rows[i].bucket_start)).day;
+    if (rowDay !== day) { day = rowDay; dailyBrl = 0; streak = 0; }
+    if (i < cooldownUntil) continue;
+    const c = rows[i], p = Number(c.close);
+    const win20 = closes.slice(i - 20, i + 1);
+    const m = b3Mean(win20), s = b3Std(win20);
+    const prevHigh = Math.max(...rows.slice(i - 5, i).map((r) => Number(r.high)));
+    const prevLow = Math.min(...rows.slice(i - 5, i).map((r) => Number(r.low)));
+    let side: 'BUY' | 'SELL' | null = null;
+    if (strategy === 'breakout') {
+      if (p > prevHigh && p > ema20[i]) side = 'BUY';
+      else if (p < prevLow && p < ema20[i]) side = 'SELL';
+    } else if (strategy === 'pullback') {
+      if (Number(c.low) <= ema20[i] && p > ema20[i] && p > ema5[i]) side = 'BUY';
+      else if (Number(c.high) >= ema20[i] && p < ema20[i] && p < ema5[i]) side = 'SELL';
+    } else if (strategy === 'cruzamento') {
+      if (ema5[i - 1] <= ema20[i - 1] && ema5[i] > ema20[i]) side = 'BUY';
+      else if (ema5[i - 1] >= ema20[i - 1] && ema5[i] < ema20[i]) side = 'SELL';
+    } else if (strategy === 'reversao') {
+      if (p < m - 1.5 * s && p > Number(rows[i - 1].close)) side = 'BUY';
+      else if (p > m + 1.5 * s && p < Number(rows[i - 1].close)) side = 'SELL';
+    }
+    if (!side) continue;
+    const dist = Math.min(stopBase, p * B3_MAX_STOP_PCT);
+    const stop = b3RoundToTick(asset, side === 'BUY' ? p - dist : p + dist);
+    const riskPerContract = Math.abs(p - stop) * pv;
+    if (!(riskPerContract > 0)) { candlesInvalidos++; continue; }
+    const target = b3RoundToTick(asset, side === 'BUY' ? p + Math.abs(p - stop) * rr : p - Math.abs(p - stop) * rr);
+    const contracts = Math.max(1, Math.min(20, Math.floor((capital * B3_RISK_PER_TRADE) / riskPerContract)));
+    let outcome: 'target' | 'stop' | 'open' = 'open';
+    let exit = Number(closes[closes.length - 1]), exitIdx = rows.length - 1, ambiguo = false;
+    for (let j = i + 1; j < rows.length; j++) {
+      const n = rows[j];
+      const hitStop = side === 'BUY' ? Number(n.low) <= stop : Number(n.high) >= stop;
+      const hitTarget = side === 'BUY' ? Number(n.high) >= target : Number(n.low) <= target;
+      if (hitStop && hitTarget) ambiguo = true;
+      if (hitStop) { outcome = 'stop'; exit = stop; exitIdx = j; break; }
+      if (hitTarget) { outcome = 'target'; exit = target; exitIdx = j; break; }
+    }
+    const pontos = (exit - p) * (side === 'BUY' ? 1 : -1);
+    const brl = pontos * pv * contracts;
+    trades.push({
+      side, entrada: p, stop, alvo: target, contratos: contracts,
+      abertura: rows[i].bucket_start, fechamento: rows[exitIdx].bucket_start,
+      resultado: outcome, pontos: Math.round(pontos * 100) / 100, brl: Math.round(brl * 100) / 100,
+      riscoPorContrato: Math.round(riskPerContract * 100) / 100, ambiguo,
+    });
+    dailyBrl += brl;
+    streak = brl < 0 ? streak + 1 : 0;
+    if (dailyBrl <= -(capital * B3_DAILY_LOSS_PCT / 100)) dailyHalted = true;
+    if (streak >= 3) { kills++; cooldownUntil = exitIdx + 180; streak = 0; }
+    i = exitIdx;
+  }
+  const wins = trades.filter((t) => t.brl > 0);
+  const losses = trades.filter((t) => t.brl < 0);
+  let peak = 0, maxDd = 0, run = 0, maxStreak = 0, curStreak = 0;
+  for (const t of trades) {
+    run += t.brl;
+    peak = Math.max(peak, run);
+    maxDd = Math.min(maxDd, run - peak);
+    curStreak = t.brl < 0 ? curStreak + 1 : 0;
+    maxStreak = Math.max(maxStreak, curStreak);
+  }
+  return {
+    simbolo: symbol, estrategia: strategy, rr, stopBase, capital,
+    velas: rows.length, de: rows[0]?.bucket_start ?? null, ate: rows[rows.length - 1]?.bucket_start ?? null,
+    lacunas, candlesInvalidos,
+    entradas: trades.length, acertos: wins.length, stops: losses.length,
+    abertas: trades.filter((t) => t.resultado === 'open').length,
+    taxaAcerto: trades.length ? Math.round((wins.length / trades.length) * 1000) / 10 : null,
+    liquidoBrl: Math.round(trades.reduce((s, t) => s + t.brl, 0) * 100) / 100,
+    piorPerdaBrl: losses.length ? Math.min(...losses.map((t) => t.brl)) : 0,
+    drawdownMaxBrl: Math.round(maxDd * 100) / 100,
+    maiorSequenciaPerdas: maxStreak, killSwitchAcionado: kills, limiteDiarioAtingido: dailyHalted,
+    operacoes: trades.slice(-12),
+    aviso: 'Backtest paper sobre candles reais do Profit Pro; sem ordens nem gravações, sem corretagem/slippage/IR. Amostra curta não garante resultado futuro.',
+  };
+}
+
+export type B3PaperEntryArgs = {
+  symbol?: unknown; side?: unknown; entry_price?: unknown; stop_loss?: unknown; take_profit?: unknown;
+  stop_points?: unknown; rr?: unknown; contracts?: unknown; confidence?: unknown; capital?: unknown;
+};
+
+/** Valida uma entrada paper replicando os gates do painel (b3Paper.ts). */
+export function b3PaperEntryCheck(params: {
+  args: B3PaperEntryArgs; quote: any; history: any[]; now?: Date;
+}) {
+  const now = params.now ?? new Date();
+  const { args, quote, history } = params;
+  const symbol = String(args.symbol ?? quote?.symbol ?? '').trim().toUpperCase();
+  const asset = symbol.startsWith('WDO') ? 'WDO' : 'WIN';
+  const pv = b3PointValue(symbol);
+  if (!pv || !/^(WIN|WDO)[A-Z]\d{2}$/.test(symbol)) return { allowed: false as const, reason: 'Símbolo B3 inválido (use o contrato ativo, ex.: WING27 ou WDOF27).' };
+  if (!isB3Symbol(symbol, now)) return { allowed: false as const, reason: `Contrato ${symbol} fora da vigência (ativo: ${b3ActiveContract(asset, now) ?? '—'}).` };
+  if (!b3SessionOpen(now)) return { allowed: false as const, reason: 'Pregão fechado (09:00–17:50 BRT) — não é entrada atual.' };
+  if (B3_BLOCKED_UTC_HOURS.has(now.getUTCHours())) return { allowed: false as const, reason: 'Horário bloqueado pelo robô (baixa liquidez); tente fora da janela.' };
+
+  const qPrice = b3Num(quote?.price);
+  const fresh = b3BridgeFreshness(quote?.updated_at, now.getTime());
+  if (!qPrice || qPrice <= 0 || !fresh.bridgeActive) {
+    return { allowed: false as const, reason: 'Cotação RTD do Profit Pro ausente ou com mais de 90 s — não simule entrada sem preço ao vivo.' };
+  }
+  const price = args.entry_price != null ? b3Num(args.entry_price) : qPrice;
+  if (!price || price <= 0) return { allowed: false as const, reason: 'Preço de entrada inválido.' };
+  if (Math.abs(price - qPrice) / qPrice > 0.005) {
+    return { allowed: false as const, reason: `Preço informado diverge mais de 0,5% da cotação ao vivo (${qPrice}); use o preço do Profit Pro.` };
+  }
+  const side = String(args.side ?? '').trim().toUpperCase();
+  if (side !== 'BUY' && side !== 'SELL') return { allowed: false as const, reason: 'Informe side BUY (compra) ou SELL (venda).' };
+  const confidence = args.confidence != null ? b3Num(args.confidence) : B3_MIN_CONFIDENCE;
+  if (confidence == null || confidence < B3_MIN_CONFIDENCE || confidence > 100) {
+    return { allowed: false as const, reason: `Confiança mínima de ${B3_MIN_CONFIDENCE}% para simular entrada.` };
+  }
+
+  const capital = Math.min(Math.max(b3Num(args.capital) ?? 10000, 1000), 10_000_000);
+  const riskBudget = capital * B3_RISK_PER_TRADE;
+  const maxStopDist = price * B3_MAX_STOP_PCT;
+  const maxBudgetDist = riskBudget / pv;
+  const tick = asset === 'WIN' ? 5 : 0.5;
+  // Ao não informar stop, enquadra o stop no menor dos dois tetos:
+  // 0,5% do preço e risco de 0,5% do capital para 1 contrato.
+  const fitTick = (raw: number) => side === 'BUY'
+    ? Math.ceil(raw / tick) * tick
+    : Math.floor(raw / tick) * tick;
+  let stop: number;
+  if (args.stop_loss != null) {
+    stop = b3Num(args.stop_loss) ?? NaN;
+    if (!(stop > 0) || (side === 'BUY' ? stop >= price : stop <= price)) {
+      return { allowed: false as const, reason: 'Stop inválido (precisa estar no lado oposto à entrada).' };
+    }
+    if (Math.abs(price - stop) > maxStopDist + 1e-6) {
+      return { allowed: false as const, reason: `Stop acima do teto de 0,5% do preço (${fitTick(side === 'BUY' ? price - maxStopDist : price + maxStopDist)}).` };
+    }
+    if (Math.abs(price - stop) * pv > riskBudget + 1e-6) {
+      return { allowed: false as const, reason: `Stop excede o risco de 0,5% do capital (R$ ${riskBudget.toFixed(2)} para 1 contrato); reduza o stop ou aumente o capital.` };
+    }
+  } else {
+    const rawDist = args.stop_points != null ? b3Num(args.stop_points) : Math.min(maxStopDist, maxBudgetDist);
+    const dist = rawDist != null && rawDist > 0 ? Math.min(rawDist, maxStopDist, maxBudgetDist) : Math.min(maxStopDist, maxBudgetDist);
+    stop = fitTick(side === 'BUY' ? price - dist : price + dist);
+    if (!(Math.abs(price - stop) > 0)) stop = b3RoundToTick(asset, side === 'BUY' ? price - tick : price + tick);
+    if (Math.abs(price - stop) * pv > riskBudget + 1e-6) {
+      stop = fitTick(side === 'BUY' ? price - maxBudgetDist : price + maxBudgetDist);
+    }
+  }
+  const riskDist = Math.abs(price - stop);
+  const rr = Math.min(Math.max(b3Num(args.rr) ?? 2, 1.5), 4);
+  let target: number;
+  if (args.take_profit != null) {
+    target = b3Num(args.take_profit) ?? NaN;
+    if (!(target > 0) || (side === 'BUY' ? target <= price : target >= price)) return { allowed: false as const, reason: 'Alvo inválido (precisa estar no lado oposto ao stop).' };
+  } else {
+    target = b3RoundToTick(asset, side === 'BUY' ? price + riskDist * rr : price - riskDist * rr);
+  }
+  const actualRr = Math.abs(target - price) / (riskDist || 1);
+  if (actualRr < 1.5) return { allowed: false as const, reason: 'Relação risco:retorno abaixo de 1:1,5 — ajuste o alvo.' };
+
+  const riskPerContract = riskDist * pv;
+  if (!(riskPerContract > 0)) return { allowed: false as const, reason: 'Risco por contrato inválido.' };
+  const requestedContracts = Math.min(Math.max(Math.floor(b3Num(args.contracts) ?? 1), 1), 20);
+  const contracts = Math.min(requestedContracts, Math.max(1, Math.floor(riskBudget / riskPerContract)));
+  if (riskPerContract * contracts > riskBudget + 1e-6) {
+    return { allowed: false as const, reason: `Mesmo 1 contrato tem risco R$ ${(riskPerContract).toFixed(2)}, acima do limite de 0,5% do capital (R$ ${riskBudget.toFixed(2)}). Reduza o stop ou aumente o capital.` };
+  }
+
+  const rows = Array.isArray(history) ? history : [];
+  const today = b3BrtParts(now).day;
+  const closed = rows.filter((r) => !!r.closed_at && b3Num(r.result_brl) != null)
+    .sort((a, b) => Date.parse(a.closed_at) - Date.parse(b.closed_at));
+  const dailyPnl = closed.filter((r) => b3BrtParts(new Date(r.closed_at)).day === today)
+    .reduce((s, r) => s + Number(r.result_brl), 0);
+  const open = rows.filter((r) => !r.closed_at);
+  const tradesToday = rows.filter((r) => b3BrtParts(new Date(r.opened_at)).day === today).length;
+  let consecutiveLosses = 0;
+  for (let i = closed.length - 1; i >= 0 && Number(closed[i].result_brl) < 0; i--) consecutiveLosses++;
+  const lastCloseMs = closed.length ? Date.parse(closed[closed.length - 1].closed_at) : NaN;
+  const killActive = consecutiveLosses >= 3 && Number.isFinite(lastCloseMs) && now.getTime() < lastCloseMs + 3 * 3_600_000;
+  const assetClosed = closed.filter((r) => String(r.asset) === asset);
+  let trailingStops = 0;
+  for (let i = assetClosed.length - 1; i >= 0 && assetClosed[i].outcome === 'stop'; i--) trailingStops++;
+  const wins = assetClosed.filter((r) => Number(r.result_brl) > 0).length;
+  const blacklisted = assetClosed.some((r) => b3BrtParts(new Date(r.closed_at)).day === today) &&
+    (trailingStops >= 3 || (assetClosed.length >= 5 && wins / assetClosed.length < 0.35));
+
+  const limits = {
+    dailyPnlBrl: Math.round(dailyPnl * 100) / 100, tradesToday,
+    openPositions: open.length, openForAsset: open.filter((r) => String(r.asset) === asset).length,
+    consecutiveLosses, blacklisted,
+  };
+  if (dailyPnl <= -(capital * B3_DAILY_LOSS_PCT / 100)) return { allowed: false as const, reason: `Limite de perda diária de ${B3_DAILY_LOSS_PCT}% atingido (R$ ${dailyPnl.toFixed(2)}).`, limits };
+  if (killActive) return { allowed: false as const, reason: 'Kill switch: 3 perdas seguidas; pausa de 3h.', limits };
+  if (blacklisted) return { allowed: false as const, reason: 'Ativo em blacklist (3 stops seguidos ou win rate < 35%).', limits };
+  if (limits.openForAsset > 0) return { allowed: false as const, reason: 'Já existe uma simulação paper aberta deste ativo.', limits };
+  if (limits.openPositions >= 5) return { allowed: false as const, reason: 'Limite de 5 posições paper abertas atingido.', limits };
+  if (limits.tradesToday >= 20) return { allowed: false as const, reason: 'Limite de 20 trades paper hoje atingido.', limits };
+
+  return {
+    allowed: true as const,
+    preview: {
+      symbol, asset, side, entryPrice: price, stopLoss: stop, takeProfit: target,
+      contracts, confidence: Number(confidence), rr: Math.round(actualRr * 100) / 100,
+      riskBrl: Math.round(riskPerContract * contracts * 100) / 100,
+      rewardBrl: Math.round((Math.abs(target - price) * pv * contracts) * 100) / 100,
+      stopPct: Math.round((riskDist / price) * 10000) / 100,
+      quoteTime: quote.quote_time ?? quote.updated_at,
+    },
+    limits,
+  };
 }
 
 const b3ActiveSymbols = (): string[] => {
@@ -240,6 +565,69 @@ async function runB3PaperTrades(db: any, userId: string, a: any) {
   };
 }
 
+async function runB3Simulation(db: any, a: any) {
+  const requested = a.symbol && isB3LikeSymbol(a.symbol)
+    ? [b3ActiveContract(String(a.symbol).toUpperCase().startsWith('WDO') ? 'WDO' : 'WIN', new Date()) ?? String(a.symbol).toUpperCase()]
+    : b3ActiveSymbols();
+  const limit = Math.min(Math.max(b3Num(a.limit) ?? 120, 30), 500);
+  const { data: candles, error } = await db.from('b3_candles_1m')
+    .select('symbol,bucket_start,open,high,low,close,trades')
+    .in('symbol', requested)
+    .order('bucket_start', { ascending: false })
+    .limit(limit * Math.max(1, requested.length) * 3);
+  if (error) return { out: 'Não consegui ler os candles B3 agora (tente de novo).' };
+  const resultados = requested.map((s) =>
+    b3BacktestEntries((candles ?? []).filter((c) => String(c.symbol) === s), s, a));
+  return {
+    out: cut({
+      fonte: 'candles reais de 1 min do Profit Pro RTD (b3_candles_1m)',
+      resultados,
+      aviso: 'Simulação paper, sem ordens nem gravações; sem corretagem/slippage/IR. Amostra curta não garante resultado futuro.',
+    }),
+  };
+}
+
+async function runB3PaperOpen(db: any, userId: string, a: any, dryRun: boolean): Promise<ToolResult> {
+  if (userId === ANON_ID) {
+    return { out: 'Faça login no app antes de registrar uma simulação paper B3.' };
+  }
+  const symbol = String(a.symbol ?? '').trim().toUpperCase();
+  if (!isB3LikeSymbol(symbol)) {
+    return { out: 'Informe o contrato B3 ativo (ex.: WING27 ou WDOF27).' };
+  }
+  const quotes = await readB3Quotes(db, [symbol]);
+  const quote = quotes?.[0] ?? null;
+  const { data: history, error: hErr } = await db.from('b3_paper_trades')
+    .select('*').eq('user_id', userId).order('opened_at', { ascending: false }).limit(200);
+  if (hErr) return { out: 'Não consegui ler suas simulações paper agora (tente de novo).' };
+  const check = b3PaperEntryCheck({ args: a, quote, history: history ?? [] });
+  if (!check.allowed) {
+    return { out: `SIMULAÇÃO NÃO LIBERADA: ${check.reason}\nNenhuma ordem foi enviada e nada foi gravado.` };
+  }
+  const p = check.preview;
+  const detail = {
+    simulacaoPaper: true, ordemReal: false, ...p,
+    regraRisco: '0,5% do capital por trade · stop máximo de 0,5% do preço · perda diária máxima de 2%',
+  };
+  if (dryRun) {
+    return {
+      out: cut({ ...detail, aviso: 'Modo simulação: nenhuma ordem enviada e nada gravado.' }),
+      action: { summary: describeAction('open_b3_paper_trade', a), ok: true, simulated: true },
+    };
+  }
+  const { error: insErr } = await db.from('b3_paper_trades').insert({
+    user_id: userId, signal_id: null, asset: p.asset, symbol: p.symbol, side: p.side,
+    entry_price: p.entryPrice, stop_loss: p.stopLoss, take_profit: p.takeProfit,
+    confidence: p.confidence, contracts: p.contracts,
+    opened_at: new Date().toISOString(), signal_at: String(quote?.quote_time ?? new Date().toISOString()),
+  });
+  if (insErr) return { out: 'Não consegui registrar a simulação paper agora (tente de novo).' };
+  return {
+    out: cut({ ...detail, registrado: true, aviso: 'Simulação paper registrada na sua conta. Nenhuma ordem real foi enviada.' }),
+    action: { summary: describeAction('open_b3_paper_trade', a), ok: true },
+  };
+}
+
 const fn = (name: string, description: string, properties: Record<string, unknown>, required: string[]) =>
   ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
 const str = { type: 'string' }; const num = { type: 'number' }; const side = { type: 'string', enum: ['Buy', 'Sell'] };
@@ -261,6 +649,8 @@ const TOOLS = [
   fn('get_b3_market', 'Lê cotações RTD do Profit Pro e candles de 1 min de WIN/WDO (B3); somente leitura, sem ordens', { symbol: str, limit: num }, []),
   fn('get_b3_signals', 'Lista os últimos sinais B3 (WIN/WDO) recebidos do TradingView; somente leitura', { limit: num }, []),
   fn('get_b3_paper_trades', 'Lista as simulações paper B3 do usuário e o resultado acumulado; somente leitura', { limit: num }, []),
+  fn('simulate_b3_entries', 'Backtest paper de entradas em WIN/WDO sobre candles reais de 1 min do Profit Pro: taxa de acerto, erros/lacunas dos dados, pior perda, drawdown e kill switch; somente leitura, sem ordens nem gravações', { symbol: str, strategy: { type: 'string', enum: ['pullback', 'breakout', 'cruzamento', 'reversao'] }, stopPoints: num, rr: num, capital: num, limit: num }, []),
+  fn('open_b3_paper_trade', 'Abre uma simulação paper B3 (WIN/WDO) no b3_paper_trades do usuário, após confirmação explícita, com stop/alvo/risco validados; NUNCA envia ordem real', { symbol: str, side: { type: 'string', enum: ['BUY', 'SELL'] }, entry_price: num, stop_loss: num, take_profit: num, stop_points: num, rr: num, contracts: num, confidence: num, capital: num }, ['symbol', 'side']),
   fn('get_b3_news', 'Lista notícias recentes de mercado/B3 de fontes públicas (RSS: InfoMoney, Bora Investir/B3, Money Times, UOL, Folha, G1); somente leitura', { limit: num }, []),
   // New research tools
   fn('web_search', 'Pesquisa na web (notícias, artigos) baseada em uma query.', { query: str }, ['query']),
@@ -555,7 +945,7 @@ async function runTool(
   if (b3Block) return { out: b3Block };
   // Execuções reais só depois de confirmação assinada. Em simulação, a mesma
   // proposta é mostrada ao usuário, mas nada é enviado nem gravado.
-  if (!ctx.dryRun && EXEC_TOOLS.has(name) && !matchesConfirmation(ctx.confirmation, name, a)) {
+  if (!ctx.dryRun && CONFIRM_TOOLS.has(name) && !matchesConfirmation(ctx.confirmation, name, a)) {
     return {
       out: `PENDENTE DE CONFIRMAÇÃO: ${describeAction(name, a)}. Nada foi executado; aguarde o usuário clicar em "Confirmar".`,
       pending: { id: crypto.randomUUID(), tool: name, args: { ...a }, summary: describeAction(name, a) },
@@ -569,6 +959,8 @@ async function runTool(
     case 'get_b3_market': return await runB3Market(db, a);
     case 'get_b3_signals': return await runB3Signals(db, a);
     case 'get_b3_paper_trades': return await runB3PaperTrades(db, userId, a);
+    case 'simulate_b3_entries': return await runB3Simulation(db, a);
+    case 'open_b3_paper_trade': return await runB3PaperOpen(db, userId, a, ctx.dryRun);
     case 'get_b3_news': {
       const r = await fetchB3News({ limit: Math.min(Math.max(Number(a.limit) || 12, 1), 24) });
       if (!r.sources.length) return { out: 'Não consegui carregar as notícias agora (fontes públicas indisponíveis). Tente novamente em alguns minutos.' };
@@ -911,7 +1303,7 @@ export async function handleTradingChat(req: Request, exec: Exec): Promise<Respo
     // memória do prompt para o modelo responder ao pedido atual (não só ao histórico).
     const history = dryRun ? [{ role: 'user', content: text }, ...(hist || [])] : (hist || []);
     const modeRule = dryRun
-      ? '\n\nMODO SIMULAÇÃO: você pode chamar execute_order/execute_close/execute_set_stop apenas para mostrar o que faria; o servidor não envia ordens nem grava nada. Diga claramente que foi uma simulação.'
+      ? '\n\nMODO SIMULAÇÃO: você pode chamar execute_order/execute_close/execute_set_stop/open_b3_paper_trade apenas para mostrar o que faria; o servidor não envia ordens nem grava nada. Diga claramente que foi uma simulação.'
       : '\n\nToda execução real exige confirmação explícita: ao chamar execute_order/execute_close/execute_set_stop, o servidor devolve um pedido de confirmação. Nunca afirme que uma ordem foi executada antes do usuário confirmar.';
     const messages: any[] = [{ role: 'system', content: SYSTEM + modeRule }, ...history.reverse().map((m: any) => ({
       role: m.role, content: m.content + (m.proposal ? `\n[ação ${m.proposal.summary}: ${m.proposal_status}]` : ''),

@@ -33,9 +33,13 @@ const Index = () => (
     <header className="border-b border-border bg-card/70 backdrop-blur-xl">
       <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-8 sm:py-4">
         <div className="flex min-h-9 items-center gap-3">
-          <Activity className="h-6 w-6 text-primary" aria-hidden="true" />
-          <h1 className="text-lg font-semibold sm:text-xl">AI Trading</h1>
-          <span className="hidden border-l border-border pl-3 text-xs text-muted-foreground sm:inline">Bybit · USDT</span>
+          <span className="grid h-9 w-9 place-items-center rounded-lg bg-gradient-to-br from-primary/25 to-accent/10 ring-1 ring-primary/30" aria-hidden="true">
+            <Activity className="h-5 w-5 text-primary" />
+          </span>
+          <div>
+            <h1 className="text-lg font-semibold leading-tight tracking-tight sm:text-xl">AI Trading</h1>
+            <p className="text-[11px] leading-tight text-muted-foreground">Painel operacional · Bybit · B3 (paper)</p>
+          </div>
         </div>
         {/* Status compacto: os números de saldo/posições ficam apenas no resumo da Visão geral. */}
         <SystemStatusBar />
@@ -45,7 +49,7 @@ const Index = () => (
       <Tabs defaultValue="trading" className="w-full">
         <TabsList aria-label="Navegação principal" className="workspace-navigation mb-6 grid h-auto w-full grid-cols-6 gap-1 rounded-none border-b border-border bg-transparent p-0 pb-2 sm:w-fit sm:gap-2">
           {navigation.map(({ value, label, icon: Icon }) => (
-            <TabsTrigger key={value} value={value} aria-label={label} className="min-h-12 min-w-0 flex-col gap-1 rounded-md px-1 py-2 text-xs data-[state=active]:bg-secondary data-[state=active]:text-primary data-[state=active]:shadow-none sm:min-h-11 sm:flex-row sm:gap-2 sm:px-4 sm:text-sm">
+            <TabsTrigger key={value} value={value} aria-label={label} className="min-h-12 min-w-0 flex-col gap-1 rounded-md px-1 py-2 text-xs text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.25)] sm:min-h-11 sm:flex-row sm:gap-2 sm:px-4 sm:text-sm">
               <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{label}</span>
             </TabsTrigger>

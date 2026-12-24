@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { B3CandlestickChart } from '@/components/B3CandlestickChart';
-import { B3TrendNews } from '@/components/B3TrendNews';
+import { B3NewsFeed, B3TrendCards } from '@/components/B3TrendNews';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { B3_ASSETS, activeContract, tradingViewSymbol, type B3Asset } from '@/lib/b3Contracts';
@@ -18,7 +18,7 @@ import {
   type B3Quote,
 } from '@/lib/b3MarketData';
 import { TradingViewWidget } from '@/lib/tradingViewWidget';
-import { AlertTriangle, ExternalLink } from 'lucide-react';
+import { AlertTriangle, BarChart3, ExternalLink } from 'lucide-react';
 
 const INTERVALS: { value: B3ChartInterval; label: string }[] = [
   { value: 1, label: '1 min' },
@@ -32,12 +32,27 @@ const MAX_CHART_CANDLES = 180;
 /** Janela de busca dos candles de 1 min (cobre ~5 pregões; limite de 5000 linhas). */
 const CANDLE_WINDOW_MS = 5 * 24 * 60 * 60 * 1000;
 const CANDLE_FETCH_LIMIT = 5000;
+const CHART_HEIGHT = 340;
 
 type ChartSource = 'profit' | 'tradingview';
 
 /** Link público do símbolo no TradingView (o widget não expõe a URL). */
 const symbolUrl = (symbol: string) =>
   `https://www.tradingview.com/symbols/${symbol.replace(':', '-').replace('!', '%21')}/`;
+
+const segmentedButton = (active: boolean) =>
+  `h-7 rounded-md px-2.5 text-xs ${
+    active
+      ? 'bg-background text-foreground shadow-sm hover:bg-background'
+      : 'text-muted-foreground hover:bg-secondary/70 hover:text-foreground'
+  }`;
+
+const variationPill = (variation: number | null | undefined) =>
+  variation == null || variation === 0
+    ? 'border-border bg-secondary/60 text-muted-foreground'
+    : variation > 0
+      ? 'border-success/40 bg-success/10 text-success'
+      : 'border-destructive/40 bg-destructive/10 text-destructive';
 
 const QuoteSummary = ({ quote, nowMs }: { quote?: B3Quote; nowMs: number }) => {
   if (!quote) {
@@ -48,13 +63,6 @@ const QuoteSummary = ({ quote, nowMs }: { quote?: B3Quote; nowMs: number }) => {
       </p>
     );
   }
-  const variation = quote.variationPct;
-  const tone =
-    variation == null || variation === 0
-      ? 'text-muted-foreground'
-      : variation > 0
-        ? 'text-success'
-        : 'text-destructive';
   const freshness = quoteFreshnessLabel(quote.updatedAt, nowMs);
   const bridgeActive = freshness === 'bridge ativo';
   const meta: { label: string; value: string }[] = [
@@ -65,29 +73,40 @@ const QuoteSummary = ({ quote, nowMs }: { quote?: B3Quote; nowMs: number }) => {
     { label: 'Negócios', value: quote.trades != null ? quote.trades.toLocaleString('pt-BR') : '—' },
   ];
   return (
-    <div className="space-y-1">
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-        <span className="text-xl font-semibold tabular-nums">{formatB3Price(quote.price)}</span>
-        <span className={`text-xs font-medium tabular-nums ${tone}`}>
-          {formatB3Variation(quote.variationPct)}
-        </span>
-        <span className="ml-auto inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-end justify-between gap-x-3 gap-y-1.5">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <span className="text-2xl font-semibold leading-none tracking-tight tabular-nums">
+            {formatB3Price(quote.price)}
+          </span>
+          <span
+            className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-xs font-semibold tabular-nums ${variationPill(quote.variationPct)}`}
+          >
+            {formatB3Variation(quote.variationPct)}
+          </span>
+          {quote.bid != null && quote.ask != null && (
+            <span className="text-[11px] tabular-nums text-muted-foreground">
+              Compra {formatB3Price(quote.bid)} · Venda {formatB3Price(quote.ask)}
+            </span>
+          )}
+        </div>
+        <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
           <span
             aria-hidden="true"
-            className={`h-1.5 w-1.5 rounded-full ${bridgeActive ? 'bg-success' : 'bg-muted-foreground/60'}`}
+            className={`h-1.5 w-1.5 rounded-full ${bridgeActive ? 'animate-pulse bg-success' : 'bg-muted-foreground/60'}`}
           />
           Profit Pro RTD · {freshness}
         </span>
       </div>
-      <dl className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
+      <dl className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
         {meta.map((item) => (
-          <div key={item.label}>
-            <dt className="inline">{item.label} </dt>
-            <dd className="inline text-foreground/80">{item.value}</dd>
+          <div key={item.label} className="rounded-md border border-border/60 bg-secondary/40 px-2 py-1">
+            <dt className="text-[10px] uppercase tracking-wide text-muted-foreground">{item.label}</dt>
+            <dd className="text-xs font-medium tabular-nums text-foreground/90">{item.value}</dd>
           </div>
         ))}
       </dl>
-      <p className="text-[11px] text-muted-foreground tabular-nums">
+      <p className="text-[11px] tabular-nums text-muted-foreground">
         Último negócio às {brtTime(quote.quoteTime)} (BRT) · gravado pelo bridge às {brtTime(quote.updatedAt)}
       </p>
     </div>
@@ -181,17 +200,28 @@ export const B3LiveCharts = () => {
   return (
     <section ref={host} aria-label="Gráficos ao vivo de mini índice e mini dólar" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <BarChart3 aria-hidden="true" className="h-4 w-4 text-primary" />
           <h3 className="text-sm font-semibold">Gráficos ao vivo</h3>
-          <Badge variant="outline">{source === 'profit' ? 'Profit Pro · RTD' : 'TradingView'}</Badge>
+          <Badge variant="outline" className="gap-1.5">
+            <span
+              aria-hidden="true"
+              className={`h-1.5 w-1.5 rounded-full ${source === 'profit' ? 'animate-pulse bg-success' : 'bg-muted-foreground/60'}`}
+            />
+            {source === 'profit' ? 'Profit Pro · RTD' : 'TradingView'}
+          </Badge>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div role="group" aria-label="Fonte dos gráficos" className="flex items-center gap-1">
+          <div
+            role="group"
+            aria-label="Fonte dos gráficos"
+            className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-secondary/40 p-0.5"
+          >
             <Button
               type="button"
               size="sm"
-              variant={source === 'profit' ? 'secondary' : 'ghost'}
-              className="h-7 px-2 text-xs"
+              variant="ghost"
+              className={segmentedButton(source === 'profit')}
               aria-pressed={source === 'profit'}
               onClick={() => setSource('profit')}
             >
@@ -200,22 +230,26 @@ export const B3LiveCharts = () => {
             <Button
               type="button"
               size="sm"
-              variant={source === 'tradingview' ? 'secondary' : 'ghost'}
-              className="h-7 px-2 text-xs"
+              variant="ghost"
+              className={segmentedButton(source === 'tradingview')}
               aria-pressed={source === 'tradingview'}
               onClick={() => setSource('tradingview')}
             >
               TradingView
             </Button>
           </div>
-          <div role="group" aria-label="Período dos gráficos" className="flex items-center gap-1">
+          <div
+            role="group"
+            aria-label="Período dos gráficos"
+            className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-secondary/40 p-0.5"
+          >
             {INTERVALS.map((option) => (
               <Button
                 key={option.value}
                 type="button"
                 size="sm"
-                variant={interval === option.value ? 'secondary' : 'ghost'}
-                className="h-7 px-2 text-xs"
+                variant="ghost"
+                className={segmentedButton(interval === option.value)}
                 aria-pressed={interval === option.value}
                 aria-label={`Período ${option.label}`}
                 onClick={() => setInterval(option.value)}
@@ -227,10 +261,10 @@ export const B3LiveCharts = () => {
         </div>
       </div>
 
-      <B3TrendNews quotes={allQuotes} winSymbol={winSymbol} wdoSymbol={wdoSymbol} enabled={visible} nowMs={nowMs} />
+      <B3TrendCards quotes={allQuotes} winSymbol={winSymbol} wdoSymbol={wdoSymbol} nowMs={nowMs} />
 
       {source === 'profit' ? (
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 lg:grid-cols-2">
           {(['WIN', 'WDO'] as const).map((asset: B3Asset) => {
             const info = B3_ASSETS[asset];
             const symbol = asset === 'WIN' ? winSymbol : wdoSymbol;
@@ -239,12 +273,17 @@ export const B3LiveCharts = () => {
             const quote = symbol ? allQuotes.find((item) => item.symbol === symbol) : undefined;
             const candles = chartCandles[asset];
             return (
-              <article key={asset} className="space-y-2 rounded-lg border border-border p-3">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <p className="text-sm">
-                    <span className="font-medium">{info.name}</span>{' '}
-                    <span className="text-muted-foreground">{symbol ?? 'contrato contínuo'}</span>
-                  </p>
+              <article key={asset} className="overflow-hidden rounded-lg border border-border bg-card/40">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-3">
+                  <div className="flex items-center gap-2">
+                    <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-foreground/80">
+                      {asset}
+                    </span>
+                    <p className="text-sm">
+                      <span className="font-medium">{info.name}</span>{' '}
+                      <span className="text-muted-foreground">{symbol ?? 'contrato contínuo'}</span>
+                    </p>
+                  </div>
                   <a
                     href={symbolUrl(tvSymbol)}
                     target="_blank"
@@ -256,8 +295,16 @@ export const B3LiveCharts = () => {
                     <ExternalLink aria-hidden="true" className="h-3 w-3" />
                   </a>
                 </div>
-                <QuoteSummary quote={quote} nowMs={nowMs} />
-                <div className="overflow-hidden rounded-md border border-border bg-background">
+                <div className="px-3 pb-3 pt-2.5">
+                  <QuoteSummary quote={quote} nowMs={nowMs} />
+                </div>
+                <div
+                  className="border-t border-border/60 bg-background/60"
+                  style={{
+                    backgroundImage:
+                      'radial-gradient(ellipse at 50% 0%, hsl(var(--primary) / 0.06), transparent 62%)',
+                  }}
+                >
                   {!visible ? (
                     <ChartPlaceholder>Abra o painel da B3 para carregar o gráfico.</ChartPlaceholder>
                   ) : query.isLoading ? (
@@ -297,12 +344,14 @@ export const B3LiveCharts = () => {
                     <B3CandlestickChart
                       candles={candles}
                       label={`${info.name} ${symbol ?? ''} (${intervalLabel})`}
+                      previousClose={quote?.prevClose}
+                      height={CHART_HEIGHT}
                     />
                   )}
                 </div>
-                <p className="text-[11px] text-muted-foreground">
+                <p className="border-t border-border/60 px-3 py-2 text-[11px] text-muted-foreground">
                   {candles.length > 0
-                    ? `Candles de 1 min agregados em ${intervalLabel} (últimos ${candles.length}); barras inferiores = negócios por candle (variação do acumulado).`
+                    ? `Candles de 1 min agregados em ${intervalLabel} (últimos ${candles.length}); painel inferior = negócios por candle (variação do acumulado). Passe o mouse para ver OHLC.`
                     : `Candles de 1 min do Profit Pro, agregados em ${intervalLabel}.`}
                 </p>
               </article>
@@ -310,18 +359,23 @@ export const B3LiveCharts = () => {
           })}
         </div>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 lg:grid-cols-2">
           {(['WIN', 'WDO'] as const).map((asset: B3Asset) => {
             const info = B3_ASSETS[asset];
             const symbol = asset === 'WIN' ? winSymbol : wdoSymbol;
             const tvSymbol = tradingViewSymbol(asset, now);
             return (
-              <div key={asset} className="space-y-2">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <p className="text-sm">
-                    <span className="font-medium">{info.name}</span>{' '}
-                    <span className="text-muted-foreground">{symbol ?? 'contrato contínuo'}</span>
-                  </p>
+              <article key={asset} className="overflow-hidden rounded-lg border border-border bg-card/40">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-3">
+                  <div className="flex items-center gap-2">
+                    <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-foreground/80">
+                      {asset}
+                    </span>
+                    <p className="text-sm">
+                      <span className="font-medium">{info.name}</span>{' '}
+                      <span className="text-muted-foreground">{symbol ?? 'contrato contínuo'}</span>
+                    </p>
+                  </div>
                   <a
                     href={symbolUrl(tvSymbol)}
                     target="_blank"
@@ -333,9 +387,14 @@ export const B3LiveCharts = () => {
                     <ExternalLink aria-hidden="true" className="h-3 w-3" />
                   </a>
                 </div>
-                <QuoteSummary quote={symbol ? allQuotes.find((item) => item.symbol === symbol) : undefined} nowMs={nowMs} />
+                <div className="px-3 pb-3 pt-2.5">
+                  <QuoteSummary
+                    quote={symbol ? allQuotes.find((item) => item.symbol === symbol) : undefined}
+                    nowMs={nowMs}
+                  />
+                </div>
                 <div
-                  className="overflow-hidden rounded-lg border border-border bg-background"
+                  className="border-t border-border/60 bg-background"
                   style={{ height: 300 }}
                 >
                   {!visible ? (
@@ -364,11 +423,13 @@ export const B3LiveCharts = () => {
                     </p>
                   )}
                 </div>
-              </div>
+              </article>
             );
           })}
         </div>
       )}
+
+      <B3NewsFeed enabled={visible} />
 
       <p className="text-xs text-muted-foreground">
         {source === 'profit'
