@@ -15,10 +15,16 @@ const NOW = 1_790_000_000_000;
 const {
   B3_REFUSAL,
   b3ActiveContract,
+  b3AdverseFill,
   b3BacktestEntries,
   b3BridgeFreshness,
+  b3BridgeMonitor,
   b3ExecutionRefusal,
+  b3HolidayEve,
+  b3NetTradeResult,
   b3PaperEntryCheck,
+  b3PaperReportRows,
+  b3PaperTimeGate,
   b3PointValue,
   b3SessionOpen,
   describeAction,
@@ -67,6 +73,14 @@ describe('[tradingChat] confirmação assinada', () => {
     expect(await verifyConfirmationToken(leitura, USER, KEY, NOW)).toBeNull();
     expect(await verifyConfirmationToken('nao-e-token', USER, KEY, NOW)).toBeNull();
     expect(await verifyConfirmationToken(null, USER, KEY, NOW)).toBeNull();
+  });
+
+  test('aceita confirmação assinada para encerrar simulação paper B3', async () => {
+    const p = payload({ tool: 'close_b3_paper_trade', args: { symbol: 'WING27', exit_price: 169000 } });
+    const token = await makeConfirmationToken(p, KEY);
+    expect(await verifyConfirmationToken(token, USER, KEY, NOW)).toEqual(p);
+    expect(describeAction('close_b3_paper_trade', { symbol: 'WING27', exit_price: 169000 }))
+      .toBe('ENCERRAR SIMULAÇÃO PAPER WING27 a 169000 (sem ordem real)');
   });
 });
 
@@ -147,6 +161,75 @@ describe('[tradingChat] B3 somente leitura e recusa de ordem real', () => {
     expect(b3BridgeFreshness('2026-12-22T12:00:30Z', now).ageSeconds).toBe(0);
   });
 
+  test('monitora o bridge: ativo, atrasado e offline com alerta após 2 min', () => {
+    const now = Date.parse('2026-12-22T12:00:00Z');
+    expect(b3BridgeMonitor('2026-12-22T11:59:30Z', now)).toEqual({ status: 'ativo', ageSeconds: 30, alert: false });
+    expect(b3BridgeMonitor('2026-12-22T11:58:00Z', now)).toEqual({ status: 'atrasado', ageSeconds: 120, alert: false });
+    expect(b3BridgeMonitor('2026-12-22T11:57:00Z', now)).toEqual({ status: 'offline', ageSeconds: 180, alert: true });
+    expect(b3BridgeMonitor(null, now)).toEqual({ status: 'offline', ageSeconds: null, alert: true });
+  });
+
+  test('travas extras: véspera de feriado, primeiros/últimos 5 min e baixa liquidez', () => {
+    expect(b3HolidayEve('2026-12-23')).toBe(true);  // véspera de 24/12
+    expect(b3HolidayEve('2026-12-30')).toBe(true);  // véspera de 31/12
+    expect(b3HolidayEve('2026-12-22')).toBe(false);
+    expect(b3HolidayEve('2026-12-24')).toBe(false); // feriado, não véspera
+    expect(b3HolidayEve('2026-12-04')).toBe(false); // sexta normal
+    expect(b3PaperTimeGate(new Date('2026-12-22T12:02:00Z'))).toContain('Primeiros 5 minutos'); // 09:02 BRT
+    expect(b3PaperTimeGate(new Date('2026-12-22T12:06:00Z'))).toBeNull(); // 09:06 BRT
+    expect(b3PaperTimeGate(new Date('2026-12-22T20:48:00Z'))).toContain('Últimos 5 minutos'); // 17:48 BRT
+    expect(b3PaperTimeGate(new Date('2026-12-22T20:44:00Z'))).toBeNull(); // 17:44 BRT
+    expect(b3PaperTimeGate(new Date('2026-12-22T13:30:00Z'))).toContain('Horário bloqueado'); // 10:30 BRT
+    expect(b3PaperTimeGate(new Date('2026-12-23T14:00:00Z'))).toContain('Véspera de feriado');
+    expect(b3PaperTimeGate(new Date('2026-12-22T21:00:00Z'))).toContain('Pregão fechado');
+  });
+
+  test('custos do chat: slippage de 1 tick, emolumentos B3 e IR 20%', () => {
+    expect(b3AdverseFill('WIN', 'BUY', 169000, 'entry')).toBe(169005);
+    expect(b3AdverseFill('WDO', 'SELL', 5400, 'exit')).toBe(5400.5);
+    // Compra WIN 169.000, saída 169.200 → fill 169.195 = +195 pts = R$ 39; emol. 0,50; IR 7,70; líquido 30,80.
+    expect(b3NetTradeResult('WIN', 'BUY', 169000, 169200, 1, 0.2)).toEqual({
+      exitFillPrice: 169195, pontos: 195, brutoBrl: 39, emolumentosBrl: 0.5, irBrl: 7.7, liquidoBrl: 30.8,
+    });
+    // Venda WDO 5.400 → stop 5.405: fill 5.405,5 = −5,5 pts = −R$ 55; emol. 0,40; sem IR; líquido −55,40.
+    expect(b3NetTradeResult('WDO', 'SELL', 5400, 5405, 1, 10)).toEqual({
+      exitFillPrice: 5405.5, pontos: -5.5, brutoBrl: -55, emolumentosBrl: 0.4, irBrl: 0, liquidoBrl: -55.4,
+    });
+  });
+
+  test('relatório do paper: curva, grupos, filtros, expectância, profit factor e drawdown', () => {
+    const rows = [
+      { id: 'a', asset: 'WIN', symbol: 'WING27', side: 'BUY', contracts: 1, entry_price: 169000, exit_price: 169200, outcome: 'target', result_brl: 30.8, gross_brl: 39, fees_brl: 0.5, ir_brl: 7.7, opened_at: '2026-12-22T15:00:00Z', closed_at: '2026-12-22T15:30:00Z', strategy: 'pullback' },
+      { id: 'b', asset: 'WDO', symbol: 'WDOF27', side: 'SELL', contracts: 1, entry_price: 5400, exit_price: 5405, outcome: 'stop', result_brl: -55.4, gross_brl: -55, fees_brl: 0.4, ir_brl: 0, opened_at: '2026-12-22T16:00:00Z', closed_at: '2026-12-22T16:10:00Z', strategy: 'breakout' },
+      { id: 'c', asset: 'WDO', symbol: 'WDOF27', side: 'SELL', contracts: 1, entry_price: 5400, exit_price: 5390, outcome: 'target', result_brl: 75.68, gross_brl: 95, fees_brl: 0.4, ir_brl: 18.92, opened_at: '2026-12-22T17:00:00Z', closed_at: '2026-12-22T17:20:00Z', strategy: 'breakout' },
+      { id: 'd', asset: 'WIN', symbol: 'WING27', side: 'BUY', contracts: 1, entry_price: 169000, opened_at: '2026-12-22T18:00:00Z', closed_at: null },
+    ];
+    const r = b3PaperReportRows(rows, { capital: 10000 });
+    expect(r.resumo).toMatchObject({
+      total: 4, abertas: 1, encerradas: 3, acertos: 2, perdas: 1, taxaAcertoPct: 66.7,
+      liquidoBrl: 51.08, expectativaBrl: 17.03, profitFactor: 1.92, drawdownMaxBrl: 55.4, piorTradeBrl: -55.4,
+      diasPositivosPct: 100, resultadoPctCapital: 0.51,
+      tradesComCustos: 3, brutoBrl: 79, emolumentosBrl: 1.3, irBrl: 26.62,
+    });
+    expect(r.operacoes[0]).toMatchObject({
+      id: 'a', estrategia: 'pullback', brutoBrl: 39, emolumentosBrl: 0.5, irBrl: 7.7, liquidoBrl: 30.8,
+    });
+    expect(r.curva.map((p: any) => p.acumuladoBrl)).toEqual([30.8, -24.6, 51.08]);
+    expect(r.porAtivo).toMatchObject([
+      { chave: 'WDO', trades: 2, liquidoBrl: 20.28, taxaAcertoPct: 50 },
+      { chave: 'WIN', trades: 1, liquidoBrl: 30.8, taxaAcertoPct: 100 },
+    ]);
+    expect(r.porEstrategia).toMatchObject([
+      { chave: 'breakout', trades: 2, liquidoBrl: 20.28 },
+      { chave: 'pullback', trades: 1, liquidoBrl: 30.8 },
+    ]);
+    expect(r.porDia).toMatchObject([{ chave: '2026-12-22', trades: 3, liquidoBrl: 51.08 }]);
+    expect(r.porHorario.map((g: any) => g.chave)).toEqual(['12', '13', '14']);
+    expect(b3PaperReportRows(rows, { asset: 'WDO' }).resumo).toMatchObject({ encerradas: 2, liquidoBrl: 20.28 });
+    expect(b3PaperReportRows(rows, { outcome: 'stop' }).resumo).toMatchObject({ encerradas: 1, liquidoBrl: -55.4 });
+    expect(b3PaperReportRows(rows, { from: '2026-12-23' }).resumo).toMatchObject({ encerradas: 0, liquidoBrl: 0 });
+  });
+
   test('lê RSS, filtra notícias de mercado, deduplica e ordena por data', async () => {
     const xml = `<?xml version="1.0"?><rss><channel>
       <item><title>Ibovespa cai 0,86% com Vale e bancos; dólar fica estável</title><link>https://fonte.test/a</link><pubDate>Tue, 22 Dec 2026 18:41:00 GMT</pubDate><description><![CDATA[<p>Resumo A</p>]]></description></item>
@@ -188,10 +271,11 @@ describe('[tradingChat] B3 somente leitura e recusa de ordem real', () => {
 });
 
 describe('[tradingChat] simulação paper de entradas B3', () => {
-  const agora = new Date('2026-12-23T14:00:00Z'); // 11:00 BRT, pregão aberto e fora da janela bloqueada
+  // 22/12/2026 (terça) 11:00 BRT: pregão aberto, fora da janela bloqueada e sem ser véspera de feriado.
+  const agora = new Date('2026-12-22T14:00:00Z');
   const quote = { symbol: 'WING27', price: 169000, updated_at: agora.toISOString(), quote_time: agora.toISOString() };
   const candles = Array.from({ length: 40 }, (_, i) => ({
-    bucket_start: new Date(Date.parse('2026-12-23T13:00:00Z') + i * 60000).toISOString(),
+    bucket_start: new Date(Date.parse('2026-12-22T14:00:00Z') + i * 60000).toISOString(),
     open: 168500 + i * 5, high: 168510 + i * 5, low: 168490 + i * 5, close: 168500 + i * 5, trades: 100 + i,
   }));
 
@@ -213,9 +297,35 @@ describe('[tradingChat] simulação paper de entradas B3', () => {
     expect(r.piorPerdaBrl).toBeLessThanOrEqual(0);
     expect(r.drawdownMaxBrl).toBeLessThanOrEqual(0);
     expect(r.aviso).toContain('sem ordens');
+    expect(r.aviso).toContain('emolumentos B3');
+    expect(r.brutoBrl - r.emolumentosBrl - r.irBrl).toBeCloseTo(r.liquidoBrl, 1);
+    expect(r.irBrl).toBeGreaterThanOrEqual(0);
+    expect(r.emolumentosBrl).toBeGreaterThanOrEqual(0);
+    expect(r.porHorario).toEqual(expect.any(Array));
+    expect(r.diasPositivosPct === null || (r.diasPositivosPct >= 0 && r.diasPositivosPct <= 100)).toBe(true);
+    expect(r.walkForward === null || (r.walkForward.primeiraMetade.entradas + r.walkForward.segundaMetade.entradas === r.entradas)).toBe(true);
     expect(b3ExecutionRefusal('simulate_b3_entries', { symbol: 'WING27' })).toBeNull();
     expect(b3ExecutionRefusal('open_b3_paper_trade', { symbol: 'WING27' })).toBeNull();
+    expect(b3ExecutionRefusal('close_b3_paper_trade', { symbol: 'WING27' })).toBeNull();
     expect(b3ExecutionRefusal('execute_order', { symbol: 'WING27' })).toBe(B3_REFUSAL);
+  });
+
+  test('backtest ignora véspera de feriado e primeiros/últimos minutos', () => {
+    const eve = candles.map((c) => ({ ...c, bucket_start: c.bucket_start.replace('2026-12-22', '2026-12-23') }));
+    const r = b3BacktestEntries(eve, 'WING27', { strategy: 'cruzamento', capital: 10000 });
+    expect(r.entradas).toBe(0);
+    // 21 candles de aquecimento (08:39–08:59 BRT) + 4 candles nos primeiros minutos (09:00–09:03 BRT).
+    const early = Array.from({ length: 25 }, (_, i) => ({
+      bucket_start: new Date(Date.parse('2026-12-22T11:39:00Z') + i * 60000).toISOString(),
+      open: 168500 + i * 5, high: 168510 + i * 5, low: 168490 + i * 5, close: 168500 + i * 5, trades: 100 + i,
+    }));
+    expect(b3BacktestEntries(early, 'WING27', { strategy: 'cruzamento', capital: 10000 }).entradas).toBe(0);
+    // 40 candles só nos últimos minutos/fechamento (17:46–18:25 BRT) → nenhuma entrada.
+    const late = Array.from({ length: 40 }, (_, i) => ({
+      bucket_start: new Date(Date.parse('2026-12-22T20:46:00Z') + i * 60000).toISOString(),
+      open: 168500 + i * 5, high: 168510 + i * 5, low: 168490 + i * 5, close: 168500 + i * 5, trades: 100 + i,
+    }));
+    expect(b3BacktestEntries(late, 'WING27', { strategy: 'cruzamento', capital: 10000 }).entradas).toBe(0);
   });
 
   test('entrada paper calcula stop/alvo dentro dos limites do painel', () => {
@@ -231,9 +341,21 @@ describe('[tradingChat] simulação paper de entradas B3', () => {
 
   test('bloqueia pregão fechado, cotação antiga, stop largo e kill switch', () => {
     expect(b3PaperEntryCheck({ args: { symbol: 'WING27', side: 'BUY' }, quote, history: [], now: new Date('2026-12-23T21:00:00Z') }).allowed).toBe(false);
-    expect(b3PaperEntryCheck({ args: { symbol: 'WING27', side: 'BUY' }, quote: { ...quote, updated_at: '2026-12-23T10:00:00Z' }, history: [], now: agora }).allowed).toBe(false);
+    expect(b3PaperEntryCheck({ args: { symbol: 'WING27', side: 'BUY' }, quote: { ...quote, updated_at: '2026-12-22T13:55:00Z' }, history: [], now: agora }).allowed).toBe(false);
     expect(b3PaperEntryCheck({ args: { symbol: 'WING27', side: 'BUY', stop_loss: 165000 }, quote, history: [], now: agora }).allowed).toBe(false);
     const perdas = [1, 2, 3].map((i) => ({ asset: 'WIN', opened_at: agora.toISOString(), closed_at: new Date(agora.getTime() - i * 60000).toISOString(), result_brl: -30, outcome: 'stop' }));
     expect(b3PaperEntryCheck({ args: { symbol: 'WING27', side: 'BUY' }, quote, history: perdas, now: agora }).allowed).toBe(false);
+    // Véspera de feriado (23/12) e primeiros minutos (09:02 BRT) bloqueiam a entrada paper.
+    expect(b3PaperEntryCheck({ args: { symbol: 'WING27', side: 'BUY' }, quote: { ...quote, updated_at: '2026-12-23T14:00:00Z' }, history: [], now: new Date('2026-12-23T14:00:00Z') })).toMatchObject({ allowed: false, reason: expect.stringContaining('Véspera de feriado') });
+    expect(b3PaperEntryCheck({ args: { symbol: 'WING27', side: 'BUY' }, quote: { ...quote, updated_at: '2026-12-22T12:02:00Z' }, history: [], now: new Date('2026-12-22T12:02:00Z') })).toMatchObject({ allowed: false, reason: expect.stringContaining('Primeiros 5 minutos') });
+  });
+
+  test('cooldown de 15 min após stop no mesmo ativo bloqueia nova entrada paper', () => {
+    const stop = [{ asset: 'WIN', opened_at: '2026-12-22T14:00:00Z', closed_at: '2026-12-22T14:10:00Z', result_brl: -21.5, outcome: 'stop' }];
+    const at = new Date('2026-12-22T14:20:00Z'); // 11:20 BRT, 10 min após o stop
+    const blocked = b3PaperEntryCheck({ args: { symbol: 'WING27', side: 'BUY' }, quote: { ...quote, updated_at: at.toISOString() }, history: stop, now: at });
+    expect(blocked).toMatchObject({ allowed: false, reason: expect.stringContaining('Cooldown pós-stop') });
+    const later = new Date('2026-12-22T14:26:00Z'); // 11:26 BRT, 16 min após o stop
+    expect(b3PaperEntryCheck({ args: { symbol: 'WING27', side: 'BUY' }, quote: { ...quote, updated_at: later.toISOString() }, history: stop, now: later }).allowed).toBe(true);
   });
 });

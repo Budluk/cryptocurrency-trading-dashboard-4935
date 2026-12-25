@@ -67,6 +67,7 @@ Opções úteis:
 | `run.cmd --print` | Imprime cada leitura no console (diagnóstico). |
 | `run.cmd --force-candles` | **Só para teste fora do pregão**; gera candles artificiais. |
 | `run.cmd --no-candles` | Não grava candles (somente cotações). |
+| `run.cmd --test-alert` | Envia um alerta de teste ao Telegram/webhook configurado e encerra (não lê o RTD). |
 
 Comportamento:
 
@@ -81,12 +82,37 @@ Comportamento:
   reconecta a cada 5 minutos para obter um snapshot novo via `ConnectData`.
   Com o mercado fechado, o RTD só devolve o snapshot da conexão; por isso os
   candles só aparecem depois que o bridge roda com o pregão aberto.
+- **Alertas externos (opcional)**: durante o pregão, se nenhuma cotação válida
+  chegar por `B3_STALE_ALERT_MINUTES` (padrão 2 min), o bridge envia um alerta
+  ao Telegram e/ou webhook configurado; quando as cotações voltam (ou o pregão
+  fecha), envia o aviso de recuperação. Alertas repetidos do mesmo tipo
+  respeitam `B3_ALERT_COOLDOWN_MINUTES` (padrão 15 min). Sem essas variáveis,
+  o bridge apenas registra no log e o painel mostra o aviso de bridge atrasado.
 - Logs em `%LOCALAPPDATA%\profit-b3-bridge\bridge.log` (rotação em 2 MB).
 
 Para deixar rodando ao ligar o Windows, crie um atalho para `run.cmd` em
 `shell:startup` (ou uma tarefa no Task Scheduler com "Executar somente quando o
 usuário estiver conectado"). O Profit Pro também precisa estar aberto e com o
 RTD ativo.
+
+## Alertas quando o bridge cai (opcional)
+
+Acrescente ao `bridge.env` (nunca versione esses valores):
+
+```
+# Telegram (bot criado no @BotFather; chat_id da conversa ou grupo)
+B3_ALERT_TELEGRAM_BOT_TOKEN=<token_do_bot>
+B3_ALERT_TELEGRAM_CHAT_ID=<chat_id>
+# e/ou webhook genérico, que recebe POST JSON {source, event, text, sent_at}
+B3_ALERT_WEBHOOK_URL=https://exemplo.com/webhook-b3
+B3_STALE_ALERT_MINUTES=2
+B3_ALERT_COOLDOWN_MINUTES=15
+```
+
+Teste sem esperar uma queda: `run.cmd --test-alert`. O painel B3 também avisa
+(e oferece "Testar reconexão") quando `b3_quotes` fica mais de 2 min sem
+heartbeat; o alerta do bridge cobre o caso em que o app está fechado. Os
+alertas são apenas texto de monitoramento: nada é enviado à corretora.
 
 ## Verificar se está gravando
 

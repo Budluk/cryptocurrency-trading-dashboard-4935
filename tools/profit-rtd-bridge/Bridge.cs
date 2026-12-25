@@ -312,6 +312,116 @@ namespace ProfitRtdBridge
         }
     }
 
+    // ------------------------------------------------------------------
+    // Alertas externos (Telegram e/ou webhook) quando o RTD para de entregar
+    // cotacoes durante o pregao, e aviso de recuperacao. Somente saida de
+    // texto: nenhum alerta envia ordem. Segredos ficam so no bridge.env.
+    // ------------------------------------------------------------------
+    public static class Alerter
+    {
+        static readonly object Gate = new object();
+        static readonly Dictionary<string, DateTime> SentAt = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        static string telegramToken = "";
+        static string telegramChat = "";
+        static string webhookUrl = "";
+        static int staleMinutes = 2;
+        static int cooldownMinutes = 15;
+
+        public static void Configure(Dictionary<string, string> cfg)
+        {
+            telegramToken = Cfg.Get(cfg, "B3_ALERT_TELEGRAM_BOT_TOKEN", "").Trim();
+            telegramChat = Cfg.Get(cfg, "B3_ALERT_TELEGRAM_CHAT_ID", "").Trim();
+            webhookUrl = Cfg.Get(cfg, "B3_ALERT_WEBHOOK_URL", "").Trim();
+            int stale;
+            staleMinutes = int.TryParse(Cfg.Get(cfg, "B3_STALE_ALERT_MINUTES", "2"), out stale) && stale >= 1 ? stale : 2;
+            int cooldown;
+            cooldownMinutes = int.TryParse(Cfg.Get(cfg, "B3_ALERT_COOLDOWN_MINUTES", "15"), out cooldown) && cooldown >= 0 ? cooldown : 15;
+        }
+
+        public static int StaleMinutes { get { return staleMinutes; } }
+        public static int CooldownMinutes { get { return cooldownMinutes; } }
+        public static bool Configured
+        {
+            get { return (telegramToken.Length > 0 && telegramChat.Length > 0) || webhookUrl.Length > 0; }
+        }
+
+        static string PostJson(string url, string body)
+        {
+            var request = (HttpWebRequest)WebRequest.Create(url);
+            request.Method = "POST";
+            request.Timeout = 10000;
+            request.ReadWriteTimeout = 10000;
+            request.KeepAlive = false;
+            request.ContentType = "application/json; charset=utf-8";
+            byte[] bytes = Encoding.UTF8.GetBytes(body);
+            request.ContentLength = bytes.Length;
+            using (Stream stream = request.GetRequestStream()) stream.Write(bytes, 0, bytes.Length);
+            using (var response = (HttpWebResponse)request.GetResponse())
+            using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+            {
+                return reader.ReadToEnd();
+            }
+        }
+
+        /// <summary>Envia o alerta pelos canais configurados. O cooldown e por tipo (stale/test/recovered).</summary>
+        public static bool Send(string kind, string text, bool respectCooldown)
+        {
+            if (!Configured) return false;
+            lock (Gate)
+            {
+                DateTime now = DateTime.UtcNow;
+                DateTime last;
+                if (respectCooldown && cooldownMinutes > 0 && SentAt.TryGetValue(kind, out last)
+                    && (now - last).TotalMinutes < cooldownMinutes)
+                {
+                    return false;
+                }
+                string stamp = Cfg.BrtNow(now).ToString("dd/MM HH:mm", CultureInfo.InvariantCulture) + " BRT";
+                string full = "[Bridge B3 " + stamp + "] " + text;
+                var json = new JavaScriptSerializer();
+                bool ok = false;
+                if (telegramToken.Length > 0 && telegramChat.Length > 0)
+                {
+                    try
+                    {
+                        var payload = new Dictionary<string, object>();
+                        payload["chat_id"] = telegramChat;
+                        payload["text"] = full;
+                        payload["disable_web_page_preview"] = true;
+                        PostJson("https://api.telegram.org/bot" + telegramToken + "/sendMessage", json.Serialize(payload));
+                        ok = true;
+                        Log.Write("Alerta Telegram enviado (" + kind + ")");
+                    }
+                    catch (Exception ex)
+                    {
+                        // Sem URL/token no log: apenas o motivo.
+                        Log.Write("Alerta Telegram falhou (" + kind + "): " + ex.Message);
+                    }
+                }
+                if (webhookUrl.Length > 0)
+                {
+                    try
+                    {
+                        var payload = new Dictionary<string, object>();
+                        payload["source"] = "profit-rtd-bridge";
+                        payload["event"] = kind;
+                        payload["text"] = full;
+                        payload["sent_at"] = Cfg.Iso(now);
+                        PostJson(webhookUrl, json.Serialize(payload));
+                        ok = true;
+                        Log.Write("Alerta webhook enviado (" + kind + ")");
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Write("Alerta webhook falhou (" + kind + "): " + ex.Message);
+                    }
+                }
+                if (ok) SentAt[kind] = now;
+                return ok;
+            }
+        }
+    }
+
     public static class Cfg
     {
         public static readonly CultureInfo PtBr = CultureInfo.GetCultureInfo("pt-BR");
@@ -489,10 +599,14 @@ namespace ProfitRtdBridge
         DateTime nextHeartbeatUtc = DateTime.MinValue;
         DateTime nextStatusLogUtc = DateTime.MinValue;
         DateTime lastQuoteUploadUtc = DateTime.MinValue;
+        DateTime lastValidQuoteUtc = DateTime.MinValue;
+        DateTime lastStaleAlertUtc = DateTime.MinValue;
+        bool staleAlerted;
 
         public Bridge(Dictionary<string, string> cfg, HashSet<string> flags, int pollMs)
         {
             this.cfg = cfg;
+            Alerter.Configure(cfg);
             supabaseUrl = Cfg.Get(cfg, "SUPABASE_URL", "").TrimEnd('/');
             serviceKey = Cfg.Get(cfg, "SUPABASE_SERVICE_ROLE_KEY", "");
             this.pollMs = pollMs;
@@ -515,6 +629,12 @@ namespace ProfitRtdBridge
                 throw new InvalidOperationException("Nenhum contrato ativo encontrado para WIN/WDO (veja b3_contracts ou B3_SYMBOLS).");
 
             bool printedUnavailable = false;
+            lastValidQuoteUtc = DateTime.UtcNow;
+            if (Alerter.Configured)
+            {
+                Log.Write("Alertas externos ativos (sem cotacoes por " + Alerter.StaleMinutes + " min no pregao; cooldown de " +
+                          Alerter.CooldownMinutes + " min).");
+            }
             while (true)
             {
                 RtdSession session = null;
@@ -526,6 +646,7 @@ namespace ProfitRtdBridge
                               (noUpload ? " (sem upload)" : " -> " + supabaseUrl));
                     // Snapshot inicial vem do proprio ConnectData.
                     ProcessSnapshot(session, symbols, true);
+                    CheckHealth(DateTime.UtcNow);
                     if (once) return;
 
                     while (true)
@@ -544,6 +665,7 @@ namespace ProfitRtdBridge
                                 nextHeartbeatUtc = now.AddSeconds(10);
                             }
                             ProcessSnapshot(session, symbols, false);
+                            CheckHealth(now);
                             if ((updated > 0 || printEveryPoll) && now >= nextStatusLogUtc)
                             {
                                 Log.Write(FormatSnapshot(session.Snapshot(), symbols, updated));
@@ -559,6 +681,8 @@ namespace ProfitRtdBridge
                 catch (Exception ex)
                 {
                     if (once) throw;
+                    // RTD caiu: o relogio de coticacoes validas continua correndo e o alerta dispara.
+                    CheckHealth(DateTime.UtcNow);
                     if (!printedUnavailable || ex.Message.IndexOf("RTD", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
                         Log.Write("RTD indisponivel: " + ex.Message + " | nova tentativa em 5s");
@@ -571,6 +695,40 @@ namespace ProfitRtdBridge
                 }
                 if (once) return;
                 Thread.Sleep(5000);
+            }
+        }
+
+        /// <summary>
+        /// Monitoramento do bridge: durante o pregao, se nenhuma cotacao valida chega ha
+        /// B3_STALE_ALERT_MINUTES (padrao 2), envia alerta (Telegram/webhook) respeitando o
+        /// cooldown. Quando as cotacoes voltam (ou o pregao fecha), envia o aviso de recuperacao.
+        /// </summary>
+        void CheckHealth(DateTime nowUtc)
+        {
+            if (!Alerter.Configured) return;
+            DateTime brt = Cfg.BrtNow(nowUtc);
+            bool sessionOpen = IsSessionOpen(brt);
+            double staleMin = (nowUtc - lastValidQuoteUtc).TotalMinutes;
+            if (sessionOpen && staleMin >= Alerter.StaleMinutes)
+            {
+                int minutes = (int)Math.Floor(staleMin);
+                bool cooldownOver = (nowUtc - lastStaleAlertUtc).TotalMinutes >= Alerter.CooldownMinutes;
+                if (!staleAlerted || cooldownOver)
+                {
+                    staleAlerted = true;
+                    lastStaleAlertUtc = nowUtc;
+                    Log.Write("Bridge sem cotacoes validas ha " + minutes + " min; disparando alerta externo.");
+                    Alerter.Send("stale",
+                        "Bridge B3 sem cotacoes validas do Profit Pro ha " + minutes + " min com o pregao aberto. " +
+                        "Confira o Profit Pro (aberto e logado), o RTD e a conexao; cotacoes e candles do painel podem estar atrasados.",
+                        false);
+                }
+            }
+            else if (staleAlerted)
+            {
+                staleAlerted = false;
+                Alerter.Send("recovered",
+                    "Bridge B3 voltou a receber cotacoes do Profit Pro" + (sessionOpen ? "." : " (fora do pregao)."), false);
             }
         }
 
@@ -637,6 +795,7 @@ namespace ProfitRtdBridge
             // Mesmo sem mudanca de preco, regrava as cotacoes a cada 30 s para o app
             // saber que o bridge esta vivo (updated_at = heartbeat do bridge).
             bool heartbeatDue = (nowUtc - lastQuoteUploadUtc).TotalSeconds >= 30;
+            bool anyValidQuote = false;
             foreach (string symbol in symbols)
             {
                 Dictionary<string, object> raw;
@@ -648,6 +807,7 @@ namespace ProfitRtdBridge
                     logLines.Add(symbol + ": sem preco valido (ULT). " + (err ?? "Verifique o ativo " + symbol + " em Exportar em Tempo Real no Profit Pro."));
                     continue;
                 }
+                anyValidQuote = true;
                 logLines.Add(FormatQuote(quote, raw));
 
                 string previous;
@@ -664,6 +824,7 @@ namespace ProfitRtdBridge
                 }
             }
 
+            if (anyValidQuote) lastValidQuoteUtc = nowUtc;
             if (printEveryPoll || first)
             {
                 foreach (string line in logLines) Log.Write(line);
@@ -922,13 +1083,16 @@ namespace ProfitRtdBridge
     public static class Program
     {
         const string Usage =
-            "Uso: bridge.exe [--once] [--no-upload] [--print] [--force-candles] [--no-candles] [--interval=ms] [--quiet]\n" +
+            "Uso: bridge.exe [--once] [--no-upload] [--print] [--force-candles] [--no-candles] [--interval=ms] [--quiet] [--test-alert]\n" +
             "  --once            le o snapshot do RTD, imprime e encerra (teste rápido)\n" +
             "  --no-upload       nao grava no Supabase (somente leitura do Profit)\n" +
             "  --print           imprime a cada leitura (diagnostico)\n" +
             "  --force-candles   permite gerar candle fora do pregao (teste; nao use em producao)\n" +
             "  --interval=ms     intervalo de leitura (padrao: B3_POLL_MS ou 1500)\n" +
-            "Config: %USERPROFILE%\\.config\\profit-b3-bridge\\bridge.env (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY).\n";
+            "  --test-alert      envia um alerta de teste ao Telegram/webhook configurado e encerra\n" +
+            "Config: %USERPROFILE%\\.config\\profit-b3-bridge\\bridge.env (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY).\n" +
+            "Alertas opcionais: B3_ALERT_TELEGRAM_BOT_TOKEN + B3_ALERT_TELEGRAM_CHAT_ID, B3_ALERT_WEBHOOK_URL,\n" +
+            "B3_STALE_ALERT_MINUTES (padrao 2) e B3_ALERT_COOLDOWN_MINUTES (padrao 15).\n";
 
         public static int Main(string[] args)
         {
@@ -958,6 +1122,20 @@ namespace ProfitRtdBridge
                     else pollMs = 1500;
                 }
                 Log.Init(flags.Contains("--quiet"));
+                Alerter.Configure(cfg);
+                if (flags.Contains("--test-alert"))
+                {
+                    if (!Alerter.Configured)
+                    {
+                        Log.Write("Nenhum alerta configurado: defina B3_ALERT_TELEGRAM_BOT_TOKEN + B3_ALERT_TELEGRAM_CHAT_ID ou B3_ALERT_WEBHOOK_URL no bridge.env.");
+                        return 2;
+                    }
+                    bool sent = Alerter.Send("test",
+                        "Teste de alerta do bridge B3 (WIN/WDO). Nenhuma ordem e enviada; apenas monitoramento das cotacoes do Profit Pro.",
+                        false);
+                    Log.Write(sent ? "Alerta de teste enviado." : "Falha ao enviar o alerta de teste (veja o log acima).");
+                    return sent ? 0 : 1;
+                }
                 RtdSession.Diag = flags.Contains("--diag-refresh");
                 var bridge = new Bridge(cfg, flags, pollMs);
                 bridge.Run(once);

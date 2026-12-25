@@ -6,12 +6,65 @@
  * registro fica apenas neste navegador, separado do ledger demo em USDT.
  */
 
-import { B3_ASSETS, B3Asset, activeContract, isB3SessionOpen, pointsAndValue } from './b3Contracts';
+import {
+  B3_ASSETS, B3Asset, activeContract, b3BrtMinuteOfDay, b3SessionBounds, isB3HolidayEve, isB3SessionOpen,
+  pointsAndValue, roundToB3Tick,
+} from './b3Contracts';
 import { signalFreshness } from './dataFreshness';
 
 export const B3_PAPER_STORAGE_KEY = 'b3-paper-simulations';
 export const B3_MIN_CONFIDENCE = 80;
 const MAX_SIMULATIONS = 20;
+
+/**
+ * Custos estimados do paper B3 (valores de referência; confira a tabela
+ * vigente da B3 e da sua corretora). O slippage de 1 tick por lado é aplicado
+ * no preço de entrada/saída; emolumentos e IR entram no resultado líquido.
+ */
+export const B3_TRADING_COSTS = {
+  emolumentsPerContractSide: { WIN: 0.25, WDO: 0.2 } as Record<B3Asset, number>,
+  brokeragePerContractSide: 0,
+  slippageTicks: 1,
+  irRateDayTrade: 0.2,
+} as const;
+
+export type B3CostBreakdown = {
+  emolumentsBrl: number;
+  brokerageBrl: number;
+  feesBrl: number;
+  irBrl: number;
+  netBrl: number;
+};
+
+const validPrice = (value: number | null | undefined): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0;
+
+const round2 = (value: number) => Math.round(value * 100) / 100;
+
+/** Preço preenchido com slippage adverso de N ticks na entrada ou na saída. */
+export function b3AdverseFill(
+  asset: B3Asset,
+  side: 'BUY' | 'SELL',
+  price: number,
+  action: 'entry' | 'exit',
+  ticks: number = B3_TRADING_COSTS.slippageTicks,
+): number {
+  if (!validPrice(price)) return price;
+  const step = B3_ASSETS[asset].tick * Math.max(0, ticks);
+  const adverseUp = (action === 'entry' && side === 'BUY') || (action === 'exit' && side === 'SELL');
+  return roundToB3Tick(asset, adverseUp ? price + step : price - step);
+}
+
+/** Emolumentos B3 (dois lados) + corretagem + IR day trade de 20% sobre ganho positivo. */
+export function b3TradeCosts(asset: B3Asset, contracts: number, grossBrl: number): B3CostBreakdown {
+  const n = Number.isFinite(contracts) && contracts > 0 ? contracts : 1;
+  const emolumentsBrl = round2(B3_TRADING_COSTS.emolumentsPerContractSide[asset] * n * 2);
+  const brokerageBrl = round2(B3_TRADING_COSTS.brokeragePerContractSide * n * 2);
+  const feesBrl = round2(emolumentsBrl + brokerageBrl);
+  const irBrl = round2(Math.max(0, grossBrl - feesBrl) * B3_TRADING_COSTS.irRateDayTrade);
+  const netBrl = round2(grossBrl - feesBrl - irBrl);
+  return { emolumentsBrl, brokerageBrl, feesBrl, irBrl, netBrl };
+}
 
 export type B3SignalLike = {
   symbol: string;
@@ -39,19 +92,32 @@ export type B3PaperSimulation = {
   contracts: number;
   openedAt: string;
   signalAt: string;
+  /** Estratégia de origem (opcional; registros antigos ficam como "manual"). */
+  strategy?: string;
   /** Preenchido só quando a simulação é encerrada com um preço de saída. */
   closedAt?: string;
   exitPrice?: number;
   outcome?: B3SimulationOutcome;
   resultPoints?: number;
+  /** Resultado líquido (após slippage de saída, emolumentos e IR) em reais. */
   resultBrl?: number;
+  /** Detalhamento opcional do resultado líquido (espelho local; o servidor não guarda). */
+  grossBrl?: number;
+  feesBrl?: number;
+  irBrl?: number;
 };
 
 export type B3SimulationOutcome = 'target' | 'stop' | 'manual';
 
 export type B3SimulationResult = {
+  /** Pontos após o slippage adverso de saída. */
   points: number;
+  /** Resultado líquido em reais (bruto - emolumentos/corretagem - IR). */
   brl: number;
+  grossBrl: number;
+  feesBrl: number;
+  irBrl: number;
+  exitFillPrice: number;
   riskBrl: number | null;
   rr: number | null;
   outcome: B3SimulationOutcome;
@@ -64,8 +130,15 @@ export type B3SimulationStats = {
   breakEven: number;
   winRate: number | null;
   netBrl: number;
+  grossBrl: number;
+  feesBrl: number;
+  irBrl: number;
   avgBrl: number | null;
   avgRr: number | null;
+  profitFactor: number | null;
+  expectancyBrl: number | null;
+  maxDrawdownBrl: number;
+  worstBrl: number;
 };
 
 
@@ -198,6 +271,7 @@ const validStored = (row: unknown): row is B3PaperSimulation => {
     typeof r.confidence === 'number' &&
     typeof r.contracts === 'number' && Number.isInteger(r.contracts) && r.contracts > 0 &&
     typeof r.openedAt === 'string' &&
+    (r.strategy === undefined || typeof r.strategy === 'string') &&
     typeof r.signalAt === 'string' &&
     (r.stopLoss === null || typeof r.stopLoss === 'number') &&
     (r.takeProfit === null || typeof r.takeProfit === 'number') &&
@@ -205,6 +279,9 @@ const validStored = (row: unknown): row is B3PaperSimulation => {
     optionalNumber(r.exitPrice) &&
     optionalNumber(r.resultPoints) &&
     optionalNumber(r.resultBrl) &&
+    optionalNumber(r.grossBrl) &&
+    optionalNumber(r.feesBrl) &&
+    optionalNumber(r.irBrl) &&
     (r.outcome === undefined || r.outcome === 'target' || r.outcome === 'stop' || r.outcome === 'manual')
   );
 };
@@ -268,6 +345,11 @@ export const B3_PAPER_LIMITS = {
   blacklistMinTrades: 5,
   /** Horas UTC com baixa liquidez (13 UTC = 10h BRT, dentro do pregão). */
   blockedUtcHours: [0, 13, 21] as const,
+  /** Primeiros e últimos minutos do pregão (formação de preço/leilão). */
+  firstMinutesBlocked: 5,
+  lastMinutesBlocked: 5,
+  /** Cooldown após stop no mesmo ativo. */
+  stopCooldownMinutes: 15,
 } as const;
 
 export type B3PaperLimitStatus = {
@@ -281,6 +363,8 @@ export type B3PaperLimitStatus = {
   consecutiveLosses: number;
   killUntil: string | null;
   blacklisted: boolean;
+  cooldownUntil: string | null;
+  holidayEve: boolean;
 };
 
 const BRT_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' });
@@ -354,6 +438,20 @@ export function b3PaperLimits(
     (assetClosed.length >= B3_PAPER_LIMITS.blacklistMinTrades && winRate < B3_PAPER_LIMITS.blacklistWinRate)
   );
 
+  // Cooldown pós-stop no mesmo ativo (15 min após o último stop).
+  const lastAssetStop = [...assetClosed].reverse().find((simulation) => simulation.outcome === 'stop');
+  const lastStopMs = lastAssetStop?.closedAt ? Date.parse(lastAssetStop.closedAt as string) : NaN;
+  const cooldownMs = B3_PAPER_LIMITS.stopCooldownMinutes * 60_000;
+  const cooldownUntilMs = Number.isFinite(lastStopMs) && nowMs >= lastStopMs && nowMs < lastStopMs + cooldownMs
+    ? lastStopMs + cooldownMs
+    : NaN;
+  const cooldownUntil = Number.isFinite(cooldownUntilMs) ? new Date(cooldownUntilMs).toISOString() : null;
+
+  const day = today ?? '';
+  const bounds = b3SessionBounds(day);
+  const minuteOfDay = b3BrtMinuteOfDay(now);
+  const holidayEve = isB3HolidayEve(day);
+
   const status = {
     dailyPnlBrl,
     dailyPnlPct,
@@ -363,12 +461,26 @@ export function b3PaperLimits(
     consecutiveLosses,
     killUntil,
     blacklisted,
+    cooldownUntil,
+    holidayEve,
   };
   const blocked = (reason: string): B3PaperLimitStatus => ({ allowed: false, reason, ...status });
+  const hhmm = (ms: number) => new Date(ms).toLocaleTimeString('pt-BR', {
+    timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit',
+  });
 
   if ((B3_PAPER_LIMITS.blockedUtcHours as readonly number[]).includes(now.getUTCHours())) {
     const brtHour = Number(BRT_HOUR.format(now));
     return blocked(`Horário bloqueado (${brtHour}h BRT): janela de baixa liquidez do robô.`);
+  }
+  if (bounds && minuteOfDay < bounds.start + B3_PAPER_LIMITS.firstMinutesBlocked) {
+    return blocked('Primeiros 5 minutos do pregão: formação de preço/leilão — aguarde a abertura estabilizar.');
+  }
+  if (bounds && minuteOfDay > bounds.end - B3_PAPER_LIMITS.lastMinutesBlocked) {
+    return blocked('Últimos 5 minutos do pregão: evitar entrada perto do fechamento.');
+  }
+  if (holidayEve) {
+    return blocked('Véspera de feriado: liquidez reduzida — paper bloqueado hoje.');
   }
   if (validCapital > 0 && dailyPnlBrl <= -(validCapital * B3_PAPER_LIMITS.maxDailyLossPct / 100)) {
     return blocked(
@@ -376,13 +488,13 @@ export function b3PaperLimits(
     );
   }
   if (killActive) {
-    const until = new Date(killUntilMs).toLocaleTimeString('pt-BR', {
-      timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit',
-    });
-    return blocked(`Kill switch: ${B3_PAPER_LIMITS.killLosses} perdas seguidas. Pausa de ${B3_PAPER_LIMITS.killPauseHours}h até ${until} (BRT).`);
+    return blocked(`Kill switch: ${B3_PAPER_LIMITS.killLosses} perdas seguidas. Pausa de ${B3_PAPER_LIMITS.killPauseHours}h até ${hhmm(killUntilMs)} (BRT).`);
   }
   if (blacklisted) {
     return blocked('Ativo em blacklist: 3 stops seguidos ou taxa de acerto abaixo de 35%. Libera no próximo dia.');
+  }
+  if (cooldownUntil != null) {
+    return blocked(`Cooldown pós-stop: aguarde ${B3_PAPER_LIMITS.stopCooldownMinutes} min após o último stop em ${asset} (até ${hhmm(cooldownUntilMs)} BRT).`);
   }
   if (openForAsset > 0) {
     return blocked('Já existe uma simulação aberta deste ativo. Encerre ou descarte antes de abrir outra.');
@@ -396,24 +508,27 @@ export function b3PaperLimits(
   return { allowed: true, ...status };
 }
 
-const round2 = (value: number) => Math.round(value * 100) / 100;
-
 /**
  * Resultado de fechar a simulação no preço informado, em pontos e reais.
- * Stop tem prioridade sobre alvo quando os dois são atingidos.
+ * Stop tem prioridade sobre alvo quando os dois são atingidos. O preço de
+ * saída recebe slippage adverso de 1 tick e o resultado líquido desconta
+ * emolumentos B3 (dois lados) e IR day trade de 20% sobre ganho positivo.
  */
 export function b3SimulationResult(
   simulation: Pick<B3PaperSimulation, 'asset' | 'side' | 'entryPrice' | 'contracts' | 'stopLoss' | 'takeProfit'>,
   exitPrice: number,
 ): B3SimulationResult | null {
   if (!isValidPrice(exitPrice) || !isValidPrice(simulation.entryPrice)) return null;
+  if (!Number.isFinite(simulation.contracts) || simulation.contracts < 1) return null;
   const direction = simulation.side === 'BUY' ? 1 : -1;
-  const points = (exitPrice - simulation.entryPrice) * direction;
-  const brl = points * B3_ASSETS[simulation.asset].pointValue * simulation.contracts;
+  const exitFillPrice = b3AdverseFill(simulation.asset, simulation.side, exitPrice, 'exit');
+  const points = (exitFillPrice - simulation.entryPrice) * direction;
+  const grossBrl = points * B3_ASSETS[simulation.asset].pointValue * simulation.contracts;
+  const costs = b3TradeCosts(simulation.asset, simulation.contracts, grossBrl);
   const riskBrl = simulation.stopLoss != null
     ? Math.abs(simulation.entryPrice - simulation.stopLoss) * B3_ASSETS[simulation.asset].pointValue * simulation.contracts
     : null;
-  const rr = riskBrl && riskBrl > 0 ? brl / riskBrl : null;
+  const rr = riskBrl && riskBrl > 0 ? costs.netBrl / riskBrl : null;
 
   const hitStop = simulation.stopLoss != null &&
     (simulation.side === 'BUY' ? exitPrice <= simulation.stopLoss : exitPrice >= simulation.stopLoss);
@@ -422,7 +537,11 @@ export function b3SimulationResult(
 
   return {
     points: round2(points),
-    brl: round2(brl),
+    brl: costs.netBrl,
+    grossBrl: round2(grossBrl),
+    feesBrl: costs.feesBrl,
+    irBrl: costs.irBrl,
+    exitFillPrice,
     riskBrl: riskBrl != null ? round2(riskBrl) : null,
     rr: rr != null ? round2(rr) : null,
     outcome: hitStop ? 'stop' : hitTarget ? 'target' : 'manual',
@@ -510,31 +629,210 @@ export function closeB3Simulation(
     outcome: result.outcome,
     resultPoints: result.points,
     resultBrl: result.brl,
+    grossBrl: result.grossBrl,
+    feesBrl: result.feesBrl,
+    irBrl: result.irBrl,
   } : simulation);
   writeB3Simulations(next, storage ?? safeStorage());
   return next;
 }
 
-/** Estatísticas das simulações encerradas (paper, sem custos de corretagem). */
+/** Campos de resultado líquido (custos/slippage/IR) para gravar ao encerrar. */
+export function b3ClosedResultFields(result: B3SimulationResult) {
+  return {
+    outcome: result.outcome,
+    resultPoints: result.points,
+    resultBrl: result.brl,
+    grossBrl: result.grossBrl,
+    feesBrl: result.feesBrl,
+    irBrl: result.irBrl,
+  };
+}
+
+/**
+ * Estatísticas das simulações encerradas. O resultado é líquido de slippage
+ * (1 tick na saída), emolumentos B3 e IR day trade de 20%; o bruto e os
+ * custos ficam separados para transparência.
+ */
 export function b3SimulationStats(simulations: B3PaperSimulation[]): B3SimulationStats {
-  const closed = simulations.filter((simulation) => typeof simulation.resultBrl === 'number');
+  const closed = simulations
+    .filter((simulation) => typeof simulation.resultBrl === 'number')
+    .sort((a, b) => String(a.closedAt ?? a.openedAt).localeCompare(String(b.closedAt ?? b.openedAt)));
   const results = closed.map((simulation) => simulation.resultBrl as number);
-  const wins = results.filter((value) => value > 0).length;
-  const losses = results.filter((value) => value < 0).length;
+  const winValues = results.filter((value) => value > 0);
+  const lossValues = results.filter((value) => value < 0);
   const netBrl = results.reduce((total, value) => total + value, 0);
+  const grossBrl = closed.reduce(
+    (total, simulation) => total + (typeof simulation.grossBrl === 'number' ? simulation.grossBrl : (simulation.resultBrl as number)),
+    0,
+  );
+  const feesBrl = closed.reduce((total, simulation) => total + (typeof simulation.feesBrl === 'number' ? simulation.feesBrl : 0), 0);
+  const irBrl = closed.reduce((total, simulation) => total + (typeof simulation.irBrl === 'number' ? simulation.irBrl : 0), 0);
   const rrs = closed
-    .map((simulation) => b3SimulationResult(simulation, simulation.exitPrice as number)?.rr)
+    .map((simulation) => simulation.exitPrice != null
+      ? b3SimulationResult(simulation, simulation.exitPrice)?.rr
+      : null)
     .filter((value): value is number => typeof value === 'number');
+  let run = 0;
+  let peak = 0;
+  let maxDrawdown = 0;
+  for (const value of results) {
+    run += value;
+    peak = Math.max(peak, run);
+    maxDrawdown = Math.min(maxDrawdown, run - peak);
+  }
+  const winsSum = winValues.reduce((total, value) => total + value, 0);
+  const lossesSum = Math.abs(lossValues.reduce((total, value) => total + value, 0));
   return {
     closed: closed.length,
-    wins,
-    losses,
-    breakEven: closed.length - wins - losses,
-    winRate: closed.length > 0 ? wins / closed.length : null,
+    wins: winValues.length,
+    losses: lossValues.length,
+    breakEven: closed.length - winValues.length - lossValues.length,
+    winRate: closed.length > 0 ? winValues.length / closed.length : null,
     netBrl: round2(netBrl),
+    grossBrl: round2(grossBrl),
+    feesBrl: round2(feesBrl),
+    irBrl: round2(irBrl),
     avgBrl: closed.length > 0 ? round2(netBrl / closed.length) : null,
     avgRr: rrs.length > 0 ? round2(rrs.reduce((total, value) => total + value, 0) / rrs.length) : null,
+    profitFactor: lossesSum > 0 ? round2(winsSum / lossesSum) : null,
+    expectancyBrl: closed.length > 0 ? round2(netBrl / closed.length) : null,
+    maxDrawdownBrl: round2(Math.abs(maxDrawdown)),
+    worstBrl: results.length > 0 ? round2(Math.min(...results)) : 0,
   };
+}
+
+export type B3PaperReportFilter = {
+  asset?: B3Asset | 'all';
+  outcome?: B3SimulationOutcome | 'all';
+  fromDay?: string;
+  toDay?: string;
+};
+
+export type B3PaperReportGroup = {
+  key: string;
+  label: string;
+  trades: number;
+  netBrl: number;
+  winRate: number | null;
+};
+
+export type B3PaperReport = {
+  stats: B3SimulationStats;
+  filteredClosed: B3PaperSimulation[];
+  openCount: number;
+  equityCurve: { at: string; cumulativeBrl: number }[];
+  byAsset: B3PaperReportGroup[];
+  byStrategy: B3PaperReportGroup[];
+  byHour: B3PaperReportGroup[];
+  daily: { day: string; trades: number; netBrl: number; wins: number; losses: number }[];
+};
+
+const groupClosed = (
+  closed: B3PaperSimulation[],
+  keyOf: (simulation: B3PaperSimulation) => string,
+  labelOf: (key: string) => string,
+): B3PaperReportGroup[] => {
+  const groups = new Map<string, number[]>();
+  for (const simulation of closed) {
+    const key = keyOf(simulation);
+    const list = groups.get(key) ?? [];
+    list.push(simulation.resultBrl as number);
+    groups.set(key, list);
+  }
+  return [...groups.entries()].map(([key, values]) => ({
+    key,
+    label: labelOf(key),
+    trades: values.length,
+    netBrl: round2(values.reduce((total, value) => total + value, 0)),
+    winRate: values.length > 0 ? values.filter((value) => value > 0).length / values.length : null,
+  })).sort((a, b) => a.key.localeCompare(b.key));
+};
+
+/** Relatório do paper: curva de capital, PnL por ativo/estratégia/horário e resumo diário. */
+export function b3PaperReport(
+  simulations: B3PaperSimulation[],
+  filter: B3PaperReportFilter = {},
+): B3PaperReport {
+  const opened = simulations.filter((simulation) => simulation.closedAt && typeof simulation.resultBrl === 'number');
+  const filteredClosed = opened
+    .filter((simulation) => {
+      if (filter.asset && filter.asset !== 'all' && simulation.asset !== filter.asset) return false;
+      if (filter.outcome && filter.outcome !== 'all' && (simulation.outcome ?? 'manual') !== filter.outcome) return false;
+      const day = b3BrtDay(simulation.closedAt as string) ?? '';
+      if (filter.fromDay && day < filter.fromDay) return false;
+      if (filter.toDay && day > filter.toDay) return false;
+      return true;
+    })
+    .sort((a, b) => Date.parse(a.closedAt as string) - Date.parse(b.closedAt as string));
+
+  const stats = b3SimulationStats(filteredClosed);
+  let cumulative = 0;
+  const equityCurve = filteredClosed.map((simulation) => {
+    cumulative += simulation.resultBrl as number;
+    return { at: simulation.closedAt as string, cumulativeBrl: round2(cumulative) };
+  });
+
+  const byAsset = groupClosed(filteredClosed, (simulation) => simulation.asset, (key) => B3_ASSETS[key as B3Asset]?.name ?? key);
+  const byStrategy = groupClosed(
+    filteredClosed,
+    (simulation) => simulation.strategy?.trim() || 'manual',
+    (key) => (key === 'manual' ? 'Manual (sem estratégia)' : key),
+  );
+  const byHour = groupClosed(
+    filteredClosed,
+    (simulation) => {
+      const openedMs = Date.parse(simulation.openedAt);
+      const hour = Number.isFinite(openedMs) ? Math.floor(b3BrtMinuteOfDay(new Date(openedMs)) / 60) : -1;
+      return hour >= 0 ? String(hour).padStart(2, '0') : '--';
+    },
+    (key) => (key === '--' ? 'Horário inválido' : `${key}h BRT`),
+  );
+
+  const dailyMap = new Map<string, { day: string; trades: number; netBrl: number; wins: number; losses: number }>();
+  for (const simulation of filteredClosed) {
+    const day = b3BrtDay(simulation.closedAt as string) ?? '—';
+    const entry = dailyMap.get(day) ?? { day, trades: 0, netBrl: 0, wins: 0, losses: 0 };
+    const value = simulation.resultBrl as number;
+    entry.trades += 1;
+    entry.netBrl = round2(entry.netBrl + value);
+    if (value > 0) entry.wins += 1;
+    else if (value < 0) entry.losses += 1;
+    dailyMap.set(day, entry);
+  }
+  const daily = [...dailyMap.values()].sort((a, b) => b.day.localeCompare(a.day));
+
+  return {
+    stats,
+    filteredClosed,
+    openCount: simulations.filter((simulation) => !simulation.closedAt).length,
+    equityCurve,
+    byAsset,
+    byStrategy,
+    byHour,
+    daily,
+  };
+}
+
+const csvCell = (value: unknown) => {
+  const text = String(value ?? '');
+  return /[";\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+};
+
+/** CSV do histórico do paper (separador ; compatível com Excel pt-BR). */
+export function b3PaperCsv(simulations: B3PaperSimulation[]): string {
+  const header = [
+    'id', 'ativo', 'contrato', 'lado', 'contratos', 'estrategia', 'entrada', 'stop', 'alvo',
+    'abertura', 'fechamento', 'saida', 'resultado', 'pontos', 'bruto_brl', 'custos_brl', 'ir_brl', 'liquido_brl',
+  ];
+  const lines = simulations.map((simulation) => [
+    simulation.id, simulation.asset, simulation.symbol, simulation.side, simulation.contracts,
+    simulation.strategy ?? 'manual', simulation.entryPrice, simulation.stopLoss ?? '', simulation.takeProfit ?? '',
+    simulation.openedAt, simulation.closedAt ?? '', simulation.exitPrice ?? '', simulation.outcome ?? '',
+    simulation.resultPoints ?? '', simulation.grossBrl ?? simulation.resultBrl ?? '', simulation.feesBrl ?? '',
+    simulation.irBrl ?? '', simulation.resultBrl ?? '',
+  ].map(csvCell).join(';'));
+  return [header.join(';'), ...lines].join('\r\n');
 }
 
 /** Lê as simulações locais; um JSON inválido nunca derruba o painel. */

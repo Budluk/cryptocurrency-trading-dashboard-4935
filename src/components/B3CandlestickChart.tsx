@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { memo, useEffect, useRef, useState, type MouseEvent } from 'react';
 import {
   brtDateTime,
   brtDayMonth,
@@ -58,8 +58,10 @@ type Layout = {
 /**
  * Gráfico de candles em SVG puro (sem dependência nova) para os candles
  * reais de WIN/WDO gravados pelo bridge do Profit Pro. Somente exibição.
+ * Memoizado: o pai atualiza o relógio/consultas sem redesenhar o SVG quando
+ * as props (candles, rótulo, fechamento anterior, altura) não mudam.
  */
-export const B3CandlestickChart = ({ candles, label, previousClose = null, height = 320 }: Props) => {
+const B3CandlestickChartBase = ({ candles, label, previousClose = null, height = 320 }: Props) => {
   const host = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(DEFAULT_WIDTH);
   const [hover, setHover] = useState<number | null>(null);
@@ -535,3 +537,6 @@ export const B3CandlestickChart = ({ candles, label, previousClose = null, heigh
     </div>
   );
 };
+
+export const B3CandlestickChart = memo(B3CandlestickChartBase);
+B3CandlestickChart.displayName = 'B3CandlestickChart';

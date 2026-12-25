@@ -3,9 +3,13 @@ import {
   B3_PAPER_LIMITS,
   B3_PAPER_STORAGE_KEY,
   addB3Simulation,
+  b3AdverseFill,
   b3AutoCloseSimulations,
   b3ContractSizing,
+  b3PaperCsv,
   b3PaperLimits,
+  b3PaperReport,
+  b3TradeCosts,
   b3SimulationGate,
   b3SimulationPreview,
   b3SimulationResult,
@@ -125,22 +129,48 @@ describe('simulação B3', () => {
     expect(readB3Simulations(storage)).toEqual([simulation()]);
   });
 
-  it('calcula resultado em pontos e reais, com stop tendo prioridade', () => {
+  it('calcula resultado líquido com slippage de 1 tick, emolumentos B3 e IR, com stop tendo prioridade', () => {
+    // Alvo 130.200: saída com slippage em 130.195 → +195 pts (R$ 39 bruto);
+    // emolumentos R$ 0,50; IR 20% de (39 − 0,50) = R$ 7,70; líquido R$ 30,80.
     expect(b3SimulationResult(simulation(), 130_200)).toMatchObject({
-      points: 200, brl: 40, riskBrl: 20, rr: 2, outcome: 'target',
+      points: 195, grossBrl: 39, feesBrl: 0.5, irBrl: 7.7, brl: 30.8,
+      exitFillPrice: 130_195, riskBrl: 20, rr: 1.54, outcome: 'target',
     });
     const sell = simulation({
       asset: 'WDO', symbol: 'WDOF27', side: 'SELL', entryPrice: 5_400, stopLoss: 5_405, takeProfit: 5_390,
     });
-    expect(b3SimulationResult(sell, 5_405)).toMatchObject({ points: -5, brl: -50, rr: -1, outcome: 'stop' });
-    expect(b3SimulationResult(sell, 5_390)).toMatchObject({ points: 10, brl: 100, rr: 2, outcome: 'target' });
-    expect(b3SimulationResult(sell, 5_398)).toMatchObject({ points: 2, brl: 20, outcome: 'manual' });
+    // Venda: saída adversa sobe 0,5 pt. Stop em 5.405,5 → −5,5 pts (R$ −55) − R$ 0,40 emolumentos.
+    expect(b3SimulationResult(sell, 5_405)).toMatchObject({
+      points: -5.5, grossBrl: -55, feesBrl: 0.4, irBrl: 0, brl: -55.4, exitFillPrice: 5_405.5, rr: -1.11, outcome: 'stop',
+    });
+    // Alvo em 5.390,5 → +9,5 pts (R$ 95) − R$ 0,40 − IR R$ 18,92 = R$ 75,68.
+    expect(b3SimulationResult(sell, 5_390)).toMatchObject({
+      points: 9.5, grossBrl: 95, feesBrl: 0.4, irBrl: 18.92, brl: 75.68, exitFillPrice: 5_390.5, rr: 1.51, outcome: 'target',
+    });
+    expect(b3SimulationResult(sell, 5_398)).toMatchObject({
+      points: 1.5, grossBrl: 15, feesBrl: 0.4, irBrl: 2.92, brl: 11.68, outcome: 'manual',
+    });
     expect(b3SimulationResult(sell, 0)).toBeNull();
+  });
+
+  it('aplica slippage adverso por lado e custos de emolumentos/IR separadamente', () => {
+    expect(b3AdverseFill('WIN', 'BUY', 130_000, 'entry')).toBe(130_005);
+    expect(b3AdverseFill('WIN', 'SELL', 130_000, 'entry')).toBe(129_995);
+    expect(b3AdverseFill('WDO', 'BUY', 5_400, 'exit')).toBe(5_399.5);
+    expect(b3AdverseFill('WIN', 'BUY', 130_000, 'entry', 0)).toBe(130_000);
+    expect(b3TradeCosts('WIN', 1, 39)).toEqual({ emolumentsBrl: 0.5, brokerageBrl: 0, feesBrl: 0.5, irBrl: 7.7, netBrl: 30.8 });
+    // Prejuízo não paga IR.
+    expect(b3TradeCosts('WDO', 1, -55)).toEqual({ emolumentsBrl: 0.4, brokerageBrl: 0, feesBrl: 0.4, irBrl: 0, netBrl: -55.4 });
+    // Ganho pequeno que não cobre os emolumentos não paga IR.
+    expect(b3TradeCosts('WIN', 1, 0.3)).toMatchObject({ feesBrl: 0.5, irBrl: 0, netBrl: -0.2 });
   });
 
   it('multiplica o resultado pelos contratos', () => {
     const two = simulation({ contracts: 2 });
-    expect(b3SimulationResult(two, 130_200)).toMatchObject({ points: 200, brl: 80, riskBrl: 40, rr: 2 });
+    // 195 pts × 2 contratos = R$ 78 bruto; emolumentos R$ 1,00; IR R$ 15,40; líquido R$ 61,60.
+    expect(b3SimulationResult(two, 130_200)).toMatchObject({
+      points: 195, grossBrl: 78, feesBrl: 1, irBrl: 15.4, brl: 61.6, riskBrl: 40, rr: 1.54,
+    });
   });
 
   it('encerra a simulação com resultado e mantém o histórico', () => {
@@ -150,18 +180,23 @@ describe('simulação B3', () => {
 
     const afterClose = closeB3Simulation('a', 130_200, storage, new Date('2026-12-03T16:00:00Z'));
     expect(afterClose.find((row) => row.id === 'a')).toMatchObject({
-      exitPrice: 130_200, outcome: 'target', resultPoints: 200, resultBrl: 40,
+      exitPrice: 130_200, outcome: 'target', resultPoints: 195, resultBrl: 30.8,
+      grossBrl: 39, feesBrl: 0.5, irBrl: 7.7,
       closedAt: '2026-12-03T16:00:00.000Z',
     });
 
     // Encerrar de novo não sobrescreve o resultado original.
     const again = closeB3Simulation('a', 129_900, storage);
-    expect(again.find((row) => row.id === 'a')?.resultBrl).toBe(40);
+    expect(again.find((row) => row.id === 'a')?.resultBrl).toBe(30.8);
 
+    // Venda stopada em 130.200: saída adversa 130.205 → −105 pts (−R$ 21) − R$ 0,50 = −R$ 21,50.
     closeB3Simulation('b', 130_200, storage);
     const stats = b3SimulationStats(readB3Simulations(storage));
-    expect(stats).toMatchObject({ closed: 2, wins: 1, losses: 1, winRate: 0.5, netBrl: 20, avgBrl: 10 });
-    expect(stats.avgRr).toBe(0.5);
+    expect(stats).toMatchObject({
+      closed: 2, wins: 1, losses: 1, winRate: 0.5, netBrl: 9.3, grossBrl: 18, feesBrl: 1, irBrl: 7.7,
+      avgBrl: 4.65, profitFactor: 1.43, expectancyBrl: 4.65, maxDrawdownBrl: 21.5, worstBrl: -21.5,
+    });
+    expect(stats.avgRr).toBeCloseTo(0.23, 1);
   });
 
   it('não encerra com preço inválido nem id inexistente', () => {
@@ -296,7 +331,7 @@ describe('simulação B3', () => {
     expect(closed).toHaveLength(1);
     expect(closed[0]).toMatchObject({
       id: 'a', symbol: 'WINZ26', outcome: 'target', exitPrice: 130_200, closedAt: '2026-12-03T15:02:00.000Z',
-      result: { points: 200, brl: 40, riskBrl: 20, rr: 2, outcome: 'target' },
+      result: { points: 195, grossBrl: 39, feesBrl: 0.5, irBrl: 7.7, brl: 30.8, riskBrl: 20, rr: 1.54, outcome: 'target' },
     });
   });
 
@@ -305,7 +340,7 @@ describe('simulação B3', () => {
     // Preço além do stop: sai no nível do stop, não no preço do tick.
     expect(b3AutoCloseSimulations([buy], [
       { symbol: 'WINZ26', price: 129_800, created_at: '2026-12-03T15:05:00Z' },
-    ])[0]).toMatchObject({ outcome: 'stop', exitPrice: 129_900, result: { points: -100, brl: -20, outcome: 'stop' } });
+    ])[0]).toMatchObject({ outcome: 'stop', exitPrice: 129_900, result: { points: -105, brl: -21.5, outcome: 'stop' } });
 
     // Venda no WDO: alvo abaixo, stop acima.
     const sell = simulation({
@@ -314,10 +349,10 @@ describe('simulação B3', () => {
     });
     expect(b3AutoCloseSimulations([sell], [
       { symbol: 'WDOF27', price: 5_390, created_at: '2026-12-03T15:10:00Z' },
-    ])[0]).toMatchObject({ outcome: 'target', exitPrice: 5_390, result: { points: 10, brl: 100, outcome: 'target' } });
+    ])[0]).toMatchObject({ outcome: 'target', exitPrice: 5_390, result: { points: 9.5, brl: 75.68, outcome: 'target' } });
     expect(b3AutoCloseSimulations([sell], [
       { symbol: 'WDOF27', price: 5_405, created_at: '2026-12-03T15:10:00Z' },
-    ])[0]).toMatchObject({ outcome: 'stop', exitPrice: 5_405, result: { points: -5, brl: -50, outcome: 'stop' } });
+    ])[0]).toMatchObject({ outcome: 'stop', exitPrice: 5_405, result: { points: -5.5, brl: -55.4, outcome: 'stop' } });
 
     // Primeiro tick cronológico vence, mesmo que a lista chegue fora de ordem.
     const stopFirst = b3AutoCloseSimulations([buy], [
@@ -340,6 +375,99 @@ describe('simulação B3', () => {
     expect(b3AutoCloseSimulations([open], ticks).map((item) => item.id)).toEqual(['open']);
     // `openedAt` inválido nunca dispara saída.
     expect(b3AutoCloseSimulations([{ ...open, openedAt: 'invalid' }], ticks)).toEqual([]);
+  });
+
+  it('bloqueia primeiros/últimos 5 minutos do pregão e véspera de feriado', () => {
+    // 03/12/2026 09:02 BRT = 12:02 UTC → primeiros minutos.
+    expect(b3PaperLimits('WIN', [], 10_000, new Date('2026-12-03T12:02:00Z'))).toMatchObject({
+      allowed: false, reason: expect.stringContaining('Primeiros 5 minutos'),
+    });
+    // 09:06 BRT = 12:06 UTC → liberado.
+    expect(b3PaperLimits('WIN', [], 10_000, new Date('2026-12-03T12:06:00Z')).allowed).toBe(true);
+    // 17:48 BRT = 20:48 UTC → últimos minutos.
+    expect(b3PaperLimits('WIN', [], 10_000, new Date('2026-12-03T20:48:00Z'))).toMatchObject({
+      allowed: false, reason: expect.stringContaining('Últimos 5 minutos'),
+    });
+    // 17:44 BRT = 20:44 UTC → liberado.
+    expect(b3PaperLimits('WIN', [], 10_000, new Date('2026-12-03T20:44:00Z')).allowed).toBe(true);
+    // 30/12/2026 (quarta) é véspera do feriado de 31/12 → bloqueado.
+    expect(b3PaperLimits('WIN', [], 10_000, new Date('2026-12-30T15:00:00Z'))).toMatchObject({
+      allowed: false, holidayEve: true, reason: expect.stringContaining('Véspera de feriado'),
+    });
+    // 04/12/2026 é sexta-feira normal (sábado não conta como feriado) → liberado.
+    expect(b3PaperLimits('WIN', [], 10_000, new Date('2026-12-04T15:00:00Z'))).toMatchObject({ allowed: true, holidayEve: false });
+  });
+
+  it('aplica cooldown de 15 min no mesmo ativo após um stop', () => {
+    const stop = simulation({
+      id: 'stop-cool', asset: 'WIN', closedAt: '2026-12-03T15:10:00Z', exitPrice: 129_900, outcome: 'stop',
+      resultPoints: -105, resultBrl: -21.5,
+    });
+    // 12:22 BRT (15:22 UTC): ainda dentro dos 15 min → bloqueado.
+    expect(b3PaperLimits('WIN', [stop], 10_000, new Date('2026-12-03T15:22:00Z'))).toMatchObject({
+      allowed: false, cooldownUntil: '2026-12-03T15:25:00.000Z', reason: expect.stringContaining('Cooldown pós-stop'),
+    });
+    // Outro ativo não herda o cooldown.
+    expect(b3PaperLimits('WDO', [stop], 10_000, new Date('2026-12-03T15:22:00Z'))).toMatchObject({ allowed: true, cooldownUntil: null });
+    // 12:26 BRT (15:26 UTC): liberado.
+    expect(b3PaperLimits('WIN', [stop], 10_000, new Date('2026-12-03T15:26:00Z'))).toMatchObject({ allowed: true, cooldownUntil: null });
+  });
+
+  it('gera relatório com curva de capital, PnL por ativo/estratégia/horário, resumo diário e CSV', () => {
+    const rows: B3PaperSimulation[] = [
+      simulation({
+        id: 'r1', asset: 'WIN', symbol: 'WINZ26', strategy: 'pullback', side: 'BUY',
+        closedAt: '2026-12-03T16:00:00Z', exitPrice: 130_200, outcome: 'target', resultPoints: 195,
+        resultBrl: 30.8, grossBrl: 39, feesBrl: 0.5, irBrl: 7.7,
+      }),
+      simulation({
+        id: 'r2', asset: 'WDO', symbol: 'WDOF27', strategy: 'breakout', side: 'SELL',
+        entryPrice: 5_400, stopLoss: 5_405, takeProfit: 5_390,
+        closedAt: '2026-12-03T17:00:00Z', exitPrice: 5_405, outcome: 'stop', resultPoints: -5.5,
+        resultBrl: -55.4, grossBrl: -55, feesBrl: 0.4, irBrl: 0,
+      }),
+      simulation({
+        id: 'r3', asset: 'WDO', symbol: 'WDOF27', strategy: 'breakout', side: 'SELL',
+        entryPrice: 5_400, stopLoss: 5_405, takeProfit: 5_390,
+        closedAt: '2026-12-04T16:00:00Z', exitPrice: 5_390, outcome: 'target', resultPoints: 9.5,
+        resultBrl: 75.68, grossBrl: 95, feesBrl: 0.4, irBrl: 18.92,
+      }),
+      simulation({ id: 'open', openedAt: '2026-12-04T17:00:00Z' }),
+    ];
+    const all = b3PaperReport(rows);
+    expect(all.openCount).toBe(1);
+    expect(all.stats).toMatchObject({ closed: 3, wins: 2, losses: 1, netBrl: 51.08, feesBrl: 1.3, irBrl: 26.62 });
+    expect(all.equityCurve.map((point) => point.cumulativeBrl)).toEqual([30.8, -24.6, 51.08]);
+    expect(all.byAsset).toMatchObject([
+      { key: 'WDO', trades: 2, netBrl: 20.28 },
+      { key: 'WIN', trades: 1, netBrl: 30.8 },
+    ]);
+    expect(all.byStrategy).toMatchObject([
+      { key: 'breakout', trades: 2, netBrl: 20.28 },
+      { key: 'pullback', trades: 1, netBrl: 30.8 },
+    ]);
+    // Todas as simulações do fixture abriram às 15:00 UTC = 12h BRT.
+    expect(all.byHour).toMatchObject([{ key: '12', trades: 3, netBrl: 51.08 }]);
+    expect(all.daily).toMatchObject([
+      { day: '2026-12-04', trades: 1, netBrl: 75.68, wins: 1, losses: 0 },
+      { day: '2026-12-03', trades: 2, netBrl: -24.6, wins: 1, losses: 1 },
+    ]);
+
+    const wdoOnly = b3PaperReport(rows, { asset: 'WDO' });
+    expect(wdoOnly.stats).toMatchObject({ closed: 2, netBrl: 20.28 });
+    expect(wdoOnly.byAsset).toHaveLength(1);
+    const stopsOnly = b3PaperReport(rows, { outcome: 'stop' });
+    expect(stopsOnly.stats).toMatchObject({ closed: 1, netBrl: -55.4 });
+    const fromDay = b3PaperReport(rows, { fromDay: '2026-12-04' });
+    expect(fromDay.stats).toMatchObject({ closed: 1, netBrl: 75.68 });
+
+    const csv = b3PaperCsv(rows);
+    const lines = csv.split('\r\n');
+    expect(lines[0]).toContain('id;ativo;contrato');
+    expect(lines[0]).toContain('custos_brl;ir_brl;liquido_brl');
+    expect(lines).toHaveLength(5);
+    expect(lines[1]).toContain('r1;WIN;WINZ26;BUY;1;pullback;130000;129900;130200');
+    expect(lines[1]).toContain(';39;0.5;7.7;30.8');
   });
 
   it('dimensiona contratos pelo risco de 0,5% do capital', () => {

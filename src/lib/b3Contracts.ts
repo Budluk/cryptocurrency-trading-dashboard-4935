@@ -176,17 +176,43 @@ export function latestB3PreEntry<T extends { symbol: string; side: string; execu
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
 }
 
-/** Pregão: dias úteis B3, 09:00–17:50 BRT (Quarta-feira de Cinzas abre às 13:00). */
-export function isB3SessionOpen(now = new Date()): boolean {
-  const day = brtDate(now);
-  if (!isB3TradingDay(day)) return false;
+/** Véspera de feriado em dia útil (ex.: 24/12 e 31/12): liquidez reduzida. */
+export function isB3HolidayEve(isoDay: string): boolean {
+  if (!isB3TradingDay(isoDay)) return false;
+  const next = addDays(isoDay, 1);
+  const nextWeekday = weekdayUtc(next);
+  // Só conta quando o dia seguinte é um dia útil que não terá pregão (feriado).
+  return nextWeekday >= 1 && nextWeekday <= 5 && !isB3TradingDay(next);
+}
+
+/** Limites do pregão regular em minutos BRT (09:00–17:50; Cinzas abre 13:00). */
+export function b3SessionBounds(isoDay: string): { start: number; end: number } | null {
+  if (!isB3TradingDay(isoDay)) return null;
+  return { start: B3_LATE_OPEN_DAYS.has(isoDay) ? 13 * 60 : 9 * 60, end: 1070 };
+}
+
+/** Minutos desde a meia-noite em Brasília para um instante. */
+export function b3BrtMinuteOfDay(now = new Date()): number {
   const p = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).formatToParts(now);
   const g = (t: string) => p.find((x) => x.type === t)?.value ?? '';
-  const m = Number(g('hour')) * 60 + Number(g('minute'));
-  const start = B3_LATE_OPEN_DAYS.has(day) ? 13 * 60 : 9 * 60;
-  return m >= start && m <= 1070;
+  return Number(g('hour')) * 60 + Number(g('minute'));
+}
+
+/** Pregão: dias úteis B3, 09:00–17:50 BRT (Quarta-feira de Cinzas abre às 13:00). */
+export function isB3SessionOpen(now = new Date()): boolean {
+  const day = brtDate(now);
+  const bounds = b3SessionBounds(day);
+  if (!bounds) return false;
+  const m = b3BrtMinuteOfDay(now);
+  return m >= bounds.start && m <= bounds.end;
+}
+
+/** Arredonda um preço para o tick do contrato (5 pts WIN; 0,5 pt WDO). */
+export function roundToB3Tick(asset: B3Asset, price: number): number {
+  const tick = B3_ASSETS[asset].tick;
+  return Math.round(price / tick) * tick;
 }
 
 /** Distância em pontos e valor em reais por contrato. */

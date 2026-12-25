@@ -56,6 +56,29 @@ describe('b3PaperRemote', () => {
     expect(simulation.outcome).toBe('target');
   });
 
+  it('mapeia estratégia e detalhamento de custos quando presentes', () => {
+    const simulation = mapB3PaperTradeRow({
+      ...base,
+      strategy: 'pullback',
+      closed_at: '2026-12-20T14:30:00.000Z',
+      exit_price: 131300,
+      result_points: 1295,
+      result_brl: 206.2,
+      outcome: 'target',
+      gross_brl: 259,
+      fees_brl: 1,
+      ir_brl: 51.6,
+    });
+    expect(simulation.strategy).toBe('pullback');
+    expect(simulation.grossBrl).toBe(259);
+    expect(simulation.feesBrl).toBe(1);
+    expect(simulation.irBrl).toBe(51.6);
+    // Linha sem as colunas novas continua válida e sem custos detalhados.
+    const legacy = mapB3PaperTradeRow(base);
+    expect(legacy.strategy).toBeUndefined();
+    expect(legacy.grossBrl).toBeUndefined();
+  });
+
   it('rejeita linha com ativo ou lado inválido', () => {
     expect(() => mapB3PaperTradeRow({ ...base, asset: 'DOL' })).toThrow('Ativo B3 inválido');
     expect(() => mapB3PaperTradeRow({ ...base, side: 'HOLD' })).toThrow('Lado inválido');

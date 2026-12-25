@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
@@ -13,28 +14,39 @@ import {
   B3_ASSETS, B3Asset, activeContract, assetOf, contractExpiry, isB3SessionOpen, pointsAndValue, latestB3PreEntry,
 } from '@/lib/b3Contracts';
 import {
-  B3_MAX_CONTRACTS, B3_PAPER_LIMITS, b3AutoCloseSimulations, b3ContractSizing, b3PaperLimits,
-  b3SimulationGate, b3SimulationResult, b3SimulationStats, newSimulationId, readB3Simulations,
-  writeB3Simulations, type B3PaperSimulation, type B3SimulationPreview, type B3TickLike,
+  B3_MAX_CONTRACTS, B3_PAPER_LIMITS, B3_TRADING_COSTS, b3AutoCloseSimulations, b3ContractSizing, b3PaperCsv,
+  b3PaperLimits, b3PaperReport, b3SimulationGate, b3SimulationResult, newSimulationId,
+  readB3Simulations, writeB3Simulations, type B3PaperReportFilter, type B3PaperReportGroup,
+  type B3PaperSimulation, type B3SimulationPreview, type B3SimulationResult, type B3TickLike,
 } from '@/lib/b3Paper';
+import {
+  b3NotificationsSupported, b3TabHidden, playB3Beep, readB3NotifyOn, readB3SoundOn, showB3BrowserNotification,
+  writeB3NotifyOn, writeB3SoundOn,
+} from '@/lib/b3Alerts';
 import {
   claimB3Signal, closeB3PaperTrade, deleteB3PaperTrade, insertB3PaperTrade, listB3PaperTrades,
 } from '@/lib/b3PaperRemote';
 import { signalFreshness } from '@/lib/dataFreshness';
-import { B3LiveCharts } from '@/components/B3LiveCharts';
-import { ArrowUpRight, ArrowDownRight, RefreshCw, FlaskConical, Wallet, PlayCircle, X, Bell, BellOff, BellRing, BarChart3 } from 'lucide-react';
+import { ArrowUpRight, ArrowDownRight, RefreshCw, FlaskConical, Wallet, PlayCircle, X, Bell, BellOff, BellRing, BarChart3, Download } from 'lucide-react';
+
+// Gráficos e notícias carregam sob demanda quando o painel B3 fica visível.
+const B3LiveCharts = lazy(() => import('@/components/B3LiveCharts').then((mod) => ({ default: mod.B3LiveCharts })));
 
 type Row = { id: string; symbol: string; side: string; price: number; confidence: number; stop_loss: number | null; take_profit: number | null; created_at: string; executed: boolean };
 
 const CAPITAL_KEY = 'b3_capital_brl';
-const SOUND_KEY = 'b3_signal_sound';
-const NOTIFY_KEY = 'b3_browser_notifications';
 const DEFAULT_CAPITAL = 10_000;
 const NO_TICKS: B3TickLike[] = [];
+const STRATEGY_OPTIONS = ['manual', 'pullback', 'breakout', 'cruzamento', 'reversao'] as const;
 
 const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const time = (s: string) => new Date(s).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 const outcomeLabel: Record<string, string> = { target: 'Alvo', stop: 'Stop', manual: 'Manual' };
+const toneOf = (value: number | null | undefined) =>
+  value == null || value === 0 ? 'text-muted-foreground' : value > 0 ? 'text-success' : 'text-destructive';
+const fmtPct = (rate: number | null | undefined) =>
+  rate != null ? `${(rate * 100).toLocaleString('pt-BR', { maximumFractionDigits: 0 })}%` : '—';
+const fmtDay = (day: string) => (/^\d{4}-\d{2}-\d{2}$/.test(day) ? day.split('-').reverse().join('/') : day);
 
 const readCapital = () => {
   try {
@@ -45,37 +57,6 @@ const readCapital = () => {
   }
 };
 
-const readSound = () => {
-  try {
-    return localStorage.getItem(SOUND_KEY) !== 'off';
-  } catch {
-    return true;
-  }
-};
-
-const notificationsSupported = () => typeof window !== 'undefined' && typeof Notification !== 'undefined';
-
-/** O sino só fica ativo com a permissão do navegador concedida; sem permissão, ele pede ao clicar. */
-const readNotifyPref = () => {
-  try {
-    return localStorage.getItem(NOTIFY_KEY) === 'on'
-      && notificationsSupported()
-      && Notification.permission === 'granted';
-  } catch {
-    return false;
-  }
-};
-
-/** Notificação do navegador (aba em segundo plano); nunca lança nem bloqueia o aviso do painel. */
-const showBrowserNotification = (title: string, body: string) => {
-  try {
-    if (!notificationsSupported() || Notification.permission !== 'granted') return;
-    new Notification(title, { body, tag: `b3-signal-${Date.now()}` });
-  } catch {
-    // Notificação é opcional: sem permissão/suporte o toast e o bipe continuam.
-  }
-};
-
 /** Aceita "162.735,50" ou "162735.5". */
 const parsePrice = (raw: string) => {
   const normalized = raw.includes(',') ? raw.replace(/\./g, '').replace(',', '.') : raw;
@@ -83,26 +64,90 @@ const parsePrice = (raw: string) => {
   return Number.isFinite(value) && value > 0 ? value : null;
 };
 
-/** Bipe curto e opcional; navegador pode bloquear áudio sem interação. */
-const beep = () => {
-  try {
-    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Ctx) return;
-    const context = new Ctx();
-    const oscillator = context.createOscillator();
-    const gain = context.createGain();
-    oscillator.type = 'sine';
-    oscillator.frequency.value = 880;
-    gain.gain.value = 0.06;
-    oscillator.connect(gain);
-    gain.connect(context.destination);
-    oscillator.start();
-    oscillator.stop(context.currentTime + 0.18);
-    oscillator.onended = () => void context.close();
-  } catch {
-    // Som é opcional: sem áudio, o toast continua avisando.
-  }
-};
+/** Curva de capital do paper em SVG puro; memoizada para não redesenhar a cada timer do painel. */
+const EquityCurve = memo(({ points }: { points: { at: string; cumulativeBrl: number }[] }) => {
+  if (points.length === 0) return null;
+  const W = 640;
+  const H = 156;
+  const PAD = { top: 12, right: 12, bottom: 22, left: 64 };
+  const values = points.map((point) => point.cumulativeBrl);
+  const minValue = Math.min(0, ...values);
+  const maxValue = Math.max(0, ...values);
+  const span = maxValue - minValue || 1;
+  const plotW = W - PAD.left - PAD.right;
+  const plotH = H - PAD.top - PAD.bottom;
+  const xAt = (index: number) =>
+    PAD.left + (points.length === 1 ? plotW / 2 : (plotW * index) / (points.length - 1));
+  const yAt = (value: number) => PAD.top + ((maxValue - value) / span) * plotH;
+  const line = points
+    .map((point, index) => `${index === 0 ? 'M' : 'L'}${xAt(index).toFixed(1)},${yAt(point.cumulativeBrl).toFixed(1)}`)
+    .join(' ');
+  const baselineY = yAt(minValue).toFixed(1);
+  const area = `${line} L${xAt(points.length - 1).toFixed(1)},${baselineY} L${xAt(0).toFixed(1)},${baselineY} Z`;
+  const last = points[points.length - 1];
+  const stroke = last.cumulativeBrl >= 0 ? 'hsl(152 72% 47%)' : 'hsl(352 82% 62%)';
+  const zeroY = yAt(0);
+  const gridColor = 'hsl(var(--border))';
+  const mutedColor = 'hsl(var(--muted-foreground))';
+  const label = `Curva de capital do paper: ${points.length} resultado${points.length > 1 ? 's' : ''}, acumulado final ${brl(last.cumulativeBrl)}.`;
+  return (
+    <svg role="img" aria-label={label} viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full tabular-nums">
+      {[maxValue, 0, minValue].map((value, index) => (
+        <g key={`grid-${index}`}>
+          <line
+            x1={PAD.left}
+            x2={W - PAD.right}
+            y1={yAt(value)}
+            y2={yAt(value)}
+            stroke={gridColor}
+            strokeOpacity={value === 0 ? 0.9 : 0.45}
+            strokeDasharray={value === 0 ? '4 4' : '2 4'}
+          />
+          <text x={PAD.left - 6} y={yAt(value) + 3.5} textAnchor="end" fontSize={9.5} fill={mutedColor}>
+            {brl(value)}
+          </text>
+        </g>
+      ))}
+      <path d={area} fill={stroke} opacity={0.14} />
+      <path d={line} fill="none" stroke={stroke} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+      {points.length <= 24 && points.map((point, index) => (
+        <circle key={`dot-${index}`} cx={xAt(index)} cy={yAt(point.cumulativeBrl)} r={2.4} fill={stroke} />
+      ))}
+      <circle cx={xAt(points.length - 1)} cy={yAt(last.cumulativeBrl)} r={4} fill={stroke} />
+      <text x={PAD.left} y={H - 6} fontSize={9.5} fill={mutedColor}>{time(points[0].at)}</text>
+      {points.length > 1 && (
+        <text x={W - PAD.right} y={H - 6} textAnchor="end" fontSize={9.5} fill={mutedColor}>
+          {time(last.at)} · {brl(last.cumulativeBrl)}
+        </text>
+      )}
+      {points.length === 1 && (
+        <text x={W - PAD.right} y={H - 6} textAnchor="end" fontSize={9.5} fill={mutedColor}>{brl(last.cumulativeBrl)}</text>
+      )}
+      <line x1={PAD.left} x2={W - PAD.right} y1={zeroY} y2={zeroY} stroke={gridColor} strokeOpacity={0.5} />
+    </svg>
+  );
+});
+EquityCurve.displayName = 'B3PaperEquityCurve';
+
+const ReportGroupList = ({ title, groups }: { title: string; groups: B3PaperReportGroup[] }) => (
+  <div className="min-w-0">
+    <h4 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title}</h4>
+    {groups.length === 0 ? (
+      <p className="text-xs text-muted-foreground">Sem dados.</p>
+    ) : (
+      <ul className="divide-y divide-border/60 text-xs tabular-nums">
+        {groups.map((group) => (
+          <li key={group.key} className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 py-1.5">
+            <span className="min-w-0 truncate" title={group.label}>{group.label} · {group.trades}</span>
+            <span className={`shrink-0 text-right ${toneOf(group.netBrl)}`}>
+              {brl(group.netBrl)}{group.winRate != null ? ` · ${fmtPct(group.winRate)}` : ''}
+            </span>
+          </li>
+        ))}
+      </ul>
+    )}
+  </div>
+);
 
 export const B3Panel = () => {
   const { toast } = useToast();
@@ -110,11 +155,18 @@ export const B3Panel = () => {
   // Simulações B3 ficam na conta (com espelho local), separadas do ledger demo em USDT.
   const [simulations, setSimulations] = useState<B3PaperSimulation[]>(() => readB3Simulations());
   const [pending, setPending] = useState<{ asset: B3Asset; preview: B3SimulationPreview; signalId?: string } | null>(null);
+  const [pendingStrategy, setPendingStrategy] = useState<string>('manual');
   const [closing, setClosing] = useState<{ simulation: B3PaperSimulation; exitPrice: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [capital, setCapital] = useState(readCapital);
-  const [soundOn, setSoundOn] = useState(readSound);
-  const [notifyOn, setNotifyOn] = useState(readNotifyPref);
+  const [soundOn, setSoundOn] = useState(readB3SoundOn);
+  const [notifyOn, setNotifyOn] = useState(readB3NotifyOn);
+  // Filtros e expansão do relatório do paper.
+  const [filterAsset, setFilterAsset] = useState<'all' | B3Asset>('all');
+  const [filterOutcome, setFilterOutcome] = useState<'all' | 'target' | 'stop' | 'manual'>('all');
+  const [filterFrom, setFilterFrom] = useState('');
+  const [filterTo, setFilterTo] = useState('');
+  const [showAllHistory, setShowAllHistory] = useState(false);
   const notifiedSignal = useRef<string | null>(null);
   const autoClosing = useRef<Set<string>>(new Set());
   // Modo da conta B3 salvo no navegador; a B3 só gera sinais, nunca envia ordens.
@@ -189,13 +241,14 @@ export const B3Panel = () => {
       title: `Novo sinal · ${B3_ASSETS[asset].name}`,
       description: `${newest.symbol} · ${newest.side === 'BUY' ? 'compra' : 'venda'} a ${newest.price.toLocaleString('pt-BR')} · ${newest.confidence}% de confiança`,
     });
-    if (soundOn) beep();
+    if (soundOn) playB3Beep('signal');
     // Notificação do navegador só faz sentido com a aba em segundo plano;
     // com o app fechado seria preciso Web Push (servidor/VAPID), não disponível.
-    if (notifyOn && typeof document !== 'undefined' && document.visibilityState !== 'visible') {
-      showBrowserNotification(
+    if (notifyOn && b3TabHidden()) {
+      showB3BrowserNotification(
         `Sinal B3 · ${B3_ASSETS[asset].name}`,
         `${newest.symbol} · ${newest.side === 'BUY' ? 'compra' : 'venda'} a ${newest.price.toLocaleString('pt-BR')} · ${newest.confidence}% · paper, sem ordem real`,
+        'b3-signal',
       );
     }
   }, [data, soundOn, notifyOn, toast]);
@@ -227,6 +280,18 @@ export const B3Panel = () => {
   });
   const ticks = ticksQuery.data ?? NO_TICKS;
 
+  /** Bipe e notificação (aba em segundo plano) quando a simulação encerra, manual ou automaticamente. */
+  const alertPaperClose = (simulation: B3PaperSimulation, result: B3SimulationResult, automatic: boolean) => {
+    if (soundOn) playB3Beep(result.outcome === 'stop' ? 'stop' : 'close');
+    if (notifyOn && b3TabHidden()) {
+      showB3BrowserNotification(
+        `${automatic ? 'Saída automática' : 'Simulação encerrada'} · ${outcomeLabel[result.outcome]}`,
+        `${simulation.symbol} · ${result.points.toLocaleString('pt-BR')} pts · ${brl(result.brl)} · paper, sem ordem real`,
+        'b3-paper',
+      );
+    }
+  };
+
   // Saída automática paper: fecha no stop/alvo quando um tick posterior à abertura o toca.
   useEffect(() => {
     if (!openIds || ticks.length === 0) return;
@@ -244,6 +309,9 @@ export const B3Panel = () => {
         outcome: close.outcome,
         resultPoints: close.result.points,
         resultBrl: close.result.brl,
+        grossBrl: close.result.grossBrl,
+        feesBrl: close.result.feesBrl,
+        irBrl: close.result.irBrl,
       };
     }));
     for (const close of autoClosed) {
@@ -257,22 +325,25 @@ export const B3Panel = () => {
           });
         });
       }
+      if (source) alertPaperClose(source, close.result, true);
       toast({
         title: `Saída automática · ${outcomeLabel[close.result.outcome]}`,
-        description: `${close.symbol} saiu a ${close.exitPrice.toLocaleString('pt-BR')} · ${close.result.points.toLocaleString('pt-BR')} pts · ${brl(close.result.brl)} · preço de alerta TradingView, paper, sem ordem real.`,
+        description: `${close.symbol} saiu a ${close.exitPrice.toLocaleString('pt-BR')} · ${close.result.points.toLocaleString('pt-BR')} pts · líquido ${brl(close.result.brl)} (bruto ${brl(close.result.grossBrl)}, custos ${brl(close.result.feesBrl)}, IR ${brl(close.result.irBrl)}) · preço de alerta TradingView, paper, sem ordem real.`,
       });
     }
-  }, [openIds, ticks, simulations, toast]);
+    // alertPaperClose lê as preferências atuais via estado soundOn/notifyOn.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openIds, ticks, simulations, soundOn, notifyOn, toast]);
 
   const toggleSound = () => {
     const next = !soundOn;
     setSoundOn(next);
-    try { localStorage.setItem(SOUND_KEY, next ? 'on' : 'off'); } catch { /* sem storage, sem persistência */ }
+    writeB3SoundOn(next);
   };
 
   const persistNotify = (next: boolean) => {
     setNotifyOn(next);
-    try { localStorage.setItem(NOTIFY_KEY, next ? 'on' : 'off'); } catch { /* sem storage, sem persistência */ }
+    writeB3NotifyOn(next);
   };
 
   const toggleNotifications = async () => {
@@ -281,7 +352,7 @@ export const B3Panel = () => {
       toast({ title: 'Notificações do navegador desativadas', description: 'O aviso no painel e o bipe continuam funcionando.' });
       return;
     }
-    if (!notificationsSupported()) {
+    if (!b3NotificationsSupported()) {
       toast({ title: 'Navegador sem suporte a notificações', description: 'O aviso no painel e o bipe continuam funcionando.', variant: 'destructive' });
       return;
     }
@@ -333,6 +404,7 @@ export const B3Panel = () => {
       contracts,
       openedAt: new Date().toISOString(),
       signalAt: preview.signalAt,
+      strategy: pendingStrategy,
     };
     setSaving(true);
     try {
@@ -415,13 +487,19 @@ export const B3Panel = () => {
       outcome: result.outcome,
       resultPoints: result.points,
       resultBrl: result.brl,
+      grossBrl: result.grossBrl,
+      feesBrl: result.feesBrl,
+      irBrl: result.irBrl,
     };
+    const closingSimulation = closing.simulation;
     setSimulations((prev) => prev.map((simulation) => simulation.id === closed.id ? closed : simulation));
     setClosing(null);
-    if (!closing.simulation.savedToAccount) {
+    alertPaperClose(closingSimulation, result, false);
+    const resultText = `${result.points.toLocaleString('pt-BR')} pts · líquido ${brl(result.brl)} (bruto ${brl(result.grossBrl)}, emolumentos ${brl(result.feesBrl)}, IR ${brl(result.irBrl)})`;
+    if (!closingSimulation.savedToAccount) {
       toast({
         title: `Simulação encerrada · ${outcomeLabel[result.outcome]}`,
-        description: `${result.points.toLocaleString('pt-BR')} pts · ${brl(result.brl)} · registro local (não sincronizado), paper, sem ordem real.`,
+        description: `${resultText} · registro local (não sincronizado), paper, sem ordem real.`,
       });
       return;
     }
@@ -429,7 +507,7 @@ export const B3Panel = () => {
       await closeB3PaperTrade(closed.id, exitPrice, result, closedAt);
       toast({
         title: `Simulação encerrada · ${outcomeLabel[result.outcome]}`,
-        description: `${result.points.toLocaleString('pt-BR')} pts · ${brl(result.brl)} · salvo na sua conta · paper, sem ordem real.`,
+        description: `${resultText} · salvo na sua conta · paper, sem ordem real.`,
       });
     } catch {
       toast({
@@ -518,7 +596,7 @@ export const B3Panel = () => {
           size="sm"
           className="w-full"
           disabled={!gate.allowed}
-          onClick={() => { if (gate.allowed) setPending({ asset, preview: gate.preview, signalId: last?.id }); }}
+          onClick={() => { if (gate.allowed) { setPendingStrategy('manual'); setPending({ asset, preview: gate.preview, signalId: last?.id }); } }}
           aria-label={`Simular entrada ${info.name}`}
         >
           <PlayCircle aria-hidden="true" className="mr-2 h-4 w-4" />Simular entrada
@@ -565,9 +643,44 @@ export const B3Panel = () => {
     );
   };
 
-  const stats = b3SimulationStats(simulations);
+  // Relatório do paper memoizado: o relógio do painel (15 s) não recalcula curva/grupos à toa.
+  const reportFilter = useMemo<B3PaperReportFilter>(() => ({
+    asset: filterAsset,
+    outcome: filterOutcome,
+    fromDay: filterFrom || undefined,
+    toDay: filterTo || undefined,
+  }), [filterAsset, filterOutcome, filterFrom, filterTo]);
+  const report = useMemo(() => b3PaperReport(simulations, reportFilter), [simulations, reportFilter]);
+  const stats = report.stats;
+  const hasFilter = filterAsset !== 'all' || filterOutcome !== 'all' || Boolean(filterFrom) || Boolean(filterTo);
+  const historyRows = useMemo(() => [...report.filteredClosed].reverse(), [report.filteredClosed]);
+  const visibleHistory = showAllHistory ? historyRows : historyRows.slice(0, 5);
   const dayLimits = b3PaperLimits('WIN', simulations, capital, new Date(now));
-  const closedSimulations = simulations.filter((simulation) => simulation.closedAt).reverse().slice(0, 5);
+
+  const exportCsv = () => {
+    if (report.filteredClosed.length === 0) {
+      toast({ title: 'Nada para exportar', description: 'Nenhuma simulação encerrada no filtro atual.', variant: 'destructive' });
+      return;
+    }
+    try {
+      const blob = new Blob([`\uFEFF${b3PaperCsv(report.filteredClosed)}`], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `b3-paper-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast({
+        title: 'Relatório exportado',
+        description: `${report.filteredClosed.length} simulação${report.filteredClosed.length > 1 ? 'ões encerradas' : ' encerrada'} em CSV (separador ;, compatível com Excel).`,
+      });
+    } catch {
+      toast({ title: 'Não foi possível exportar', description: 'O navegador bloqueou o download do CSV. Tente novamente.', variant: 'destructive' });
+    }
+  };
+
   const pendingSizing = pending ? b3ContractSizing(pending.asset, pending.preview.entryPrice, pending.preview.stopLoss, capital) : null;
   const pendingRisk = pendingSizing?.riskPerContractBrl != null ? pendingSizing.riskPerContractBrl * pendingSizing.contracts : null;
   const closeExit = closing ? parsePrice(closing.exitPrice) : null;
@@ -582,7 +695,7 @@ export const B3Panel = () => {
           </span>
           Mini índice e mini dólar
         </CardTitle>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Badge variant="outline">{open ? 'Pregão aberto' : 'Pregão fechado'} · 09:00–17:50</Badge>
           <Badge variant={b3Demo ? 'outline' : 'destructive'}>{b3Demo ? 'Demo' : 'Conta real'}</Badge>
           <Button
@@ -617,42 +730,182 @@ export const B3Panel = () => {
         </div>
       </CardHeader>
       <CardContent className="space-y-5 pt-5">
-        <B3LiveCharts />
+        <Suspense fallback={<Skeleton className="h-72 w-full rounded-lg" aria-hidden="true" />}>
+          <B3LiveCharts />
+        </Suspense>
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
           <span>{dataUpdatedAt ? `Última consulta: ${time(new Date(dataUpdatedAt).toISOString())}` : 'Sem consulta concluída'} · preço do sinal, não cotação ao vivo</span>
           <Button variant="ghost" size="sm" disabled={isFetching} onClick={() => void refetch()}><RefreshCw aria-hidden="true" className={`mr-2 h-4 w-4 ${isFetching ? 'animate-spin' : ''}`} />Atualizar sinais</Button>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">{card('WIN')}{card('WDO')}</div>
         <p className="text-xs text-muted-foreground tabular-nums" aria-label="Limites do paper B3">
-          Hoje (BRT): {brl(dayLimits.dailyPnlBrl)} ({dayLimits.dailyPnlPct.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}% do capital) · {dayLimits.tradesToday}/{B3_PAPER_LIMITS.maxDailyTrades} trades · {dayLimits.openPositions}/{B3_PAPER_LIMITS.maxOpenPositions} posições abertas · perda máx. {B3_PAPER_LIMITS.maxDailyLossPct}%/dia · pausa de {B3_PAPER_LIMITS.killPauseHours}h após {B3_PAPER_LIMITS.killLosses} perdas · 1 simulação aberta por ativo · sem novas simulações 10h–10h59 BRT.
+          Hoje (BRT): {brl(dayLimits.dailyPnlBrl)} ({dayLimits.dailyPnlPct.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}% do capital) · {dayLimits.tradesToday}/{B3_PAPER_LIMITS.maxDailyTrades} trades · {dayLimits.openPositions}/{B3_PAPER_LIMITS.maxOpenPositions} posições abertas · perda máx. {B3_PAPER_LIMITS.maxDailyLossPct}%/dia · pausa de {B3_PAPER_LIMITS.killPauseHours}h após {B3_PAPER_LIMITS.killLosses} perdas · cooldown de {B3_PAPER_LIMITS.stopCooldownMinutes} min após stop no mesmo ativo · 1 simulação aberta por ativo · sem novas simulações 10h–10h59 BRT, nos primeiros e últimos {B3_PAPER_LIMITS.firstMinutesBlocked} min do pregão e na véspera de feriado.
+          {dayLimits.holidayEve ? ' Hoje é véspera de feriado: novas simulações bloqueadas.' : ''}
         </p>
-        {stats.closed > 0 && (
-          <section aria-label="Resultado das simulações paper" className="space-y-2 rounded-lg border border-border p-4">
-            <h3 className="text-sm font-semibold">Resultado das simulações</h3>
-            <dl className="grid grid-cols-2 gap-2 text-sm tabular-nums sm:grid-cols-3">
-              <div><dt className="text-xs text-muted-foreground">Encerradas</dt><dd>{stats.closed}</dd></div>
-              <div><dt className="text-xs text-muted-foreground">Acertos / erros</dt><dd>{stats.wins} / {stats.losses}</dd></div>
-              <div><dt className="text-xs text-muted-foreground">Taxa de acerto</dt><dd>{stats.winRate != null ? `${(stats.winRate * 100).toLocaleString('pt-BR', { maximumFractionDigits: 0 })}%` : '—'}</dd></div>
-              <div><dt className="text-xs text-muted-foreground">Resultado líquido</dt><dd className={stats.netBrl > 0 ? 'text-success' : stats.netBrl < 0 ? 'text-destructive' : ''}>{brl(stats.netBrl)}</dd></div>
-              <div><dt className="text-xs text-muted-foreground">Média por trade</dt><dd>{stats.avgBrl != null ? brl(stats.avgBrl) : '—'}</dd></div>
-              <div><dt className="text-xs text-muted-foreground">R:R médio</dt><dd>{stats.avgRr != null ? `1 : ${stats.avgRr.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}` : '—'}</dd></div>
-            </dl>
-            <ul className="divide-y divide-border text-xs tabular-nums">
-              {closedSimulations.map((simulation) => (
-                <li key={simulation.id} className="flex flex-wrap justify-between gap-2 py-2">
-                  <span>{simulation.symbol} · {simulation.side === 'BUY' ? 'Compra' : 'Venda'} · {outcomeLabel[simulation.outcome ?? 'manual']}</span>
-                  <span className={simulation.resultBrl != null && simulation.resultBrl > 0 ? 'text-success' : simulation.resultBrl != null && simulation.resultBrl < 0 ? 'text-destructive' : 'text-muted-foreground'}>
-                    {simulation.entryPrice.toLocaleString('pt-BR')} → {(simulation.exitPrice ?? 0).toLocaleString('pt-BR')} · {brl(simulation.resultBrl ?? 0)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-            <p className="text-xs text-muted-foreground">Resultado teórico, sem corretagem, slippage ou IR. Registro salvo na sua conta, com cópia local neste navegador.</p>
+        {simulations.length > 0 && (
+          <section aria-label="Resultado das simulações paper" className="space-y-4 rounded-lg border border-border p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold">Relatório do paper</h3>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7"
+                disabled={report.filteredClosed.length === 0}
+                onClick={exportCsv}
+                aria-label="Exportar relatório do paper em CSV"
+              >
+                <Download aria-hidden="true" className="mr-1.5 h-3.5 w-3.5" />Exportar CSV
+              </Button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4" aria-label="Filtros do relatório">
+              <label className="flex flex-col gap-1 text-muted-foreground">
+                Ativo
+                <select
+                  className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                  value={filterAsset}
+                  onChange={(event) => setFilterAsset(event.target.value as 'all' | B3Asset)}
+                  aria-label="Filtrar por ativo"
+                >
+                  <option value="all">Todos</option>
+                  <option value="WIN">Mini índice (WIN)</option>
+                  <option value="WDO">Mini dólar (WDO)</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-muted-foreground">
+                Resultado
+                <select
+                  className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                  value={filterOutcome}
+                  onChange={(event) => setFilterOutcome(event.target.value as 'all' | 'target' | 'stop' | 'manual')}
+                  aria-label="Filtrar por resultado"
+                >
+                  <option value="all">Todos</option>
+                  <option value="target">Alvo</option>
+                  <option value="stop">Stop</option>
+                  <option value="manual">Manual</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-muted-foreground">
+                De (fechamento)
+                <Input
+                  type="date"
+                  value={filterFrom}
+                  onChange={(event) => setFilterFrom(event.target.value)}
+                  className="h-8 px-2 text-xs"
+                  aria-label="Filtrar a partir do dia"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-muted-foreground">
+                Até (fechamento)
+                <Input
+                  type="date"
+                  value={filterTo}
+                  onChange={(event) => setFilterTo(event.target.value)}
+                  className="h-8 px-2 text-xs"
+                  aria-label="Filtrar até o dia"
+                />
+              </label>
+            </div>
+            {hasFilter && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span>{report.filteredClosed.length} de {simulations.filter((simulation) => simulation.closedAt).length} encerradas no filtro · {report.openCount} aberta{report.openCount === 1 ? '' : 's'}.</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7"
+                  onClick={() => { setFilterAsset('all'); setFilterOutcome('all'); setFilterFrom(''); setFilterTo(''); }}
+                >
+                  Limpar filtros
+                </Button>
+              </div>
+            )}
+
+            {stats.closed > 0 ? (
+              <>
+                <dl className="grid grid-cols-2 gap-2 text-sm tabular-nums sm:grid-cols-3 lg:grid-cols-4">
+                  <div><dt className="text-xs text-muted-foreground">Encerradas</dt><dd>{stats.closed}</dd></div>
+                  <div><dt className="text-xs text-muted-foreground">Acertos / erros</dt><dd>{stats.wins} / {stats.losses}</dd></div>
+                  <div><dt className="text-xs text-muted-foreground">Taxa de acerto</dt><dd>{stats.winRate != null ? `${(stats.winRate * 100).toLocaleString('pt-BR', { maximumFractionDigits: 0 })}%` : '—'}</dd></div>
+                  <div><dt className="text-xs text-muted-foreground">Resultado líquido</dt><dd className={toneOf(stats.netBrl)}>{brl(stats.netBrl)}</dd></div>
+                  <div><dt className="text-xs text-muted-foreground">Resultado bruto</dt><dd className={toneOf(stats.grossBrl)}>{brl(stats.grossBrl)}</dd></div>
+                  <div><dt className="text-xs text-muted-foreground">Emolumentos + corretagem</dt><dd>{brl(stats.feesBrl)}</dd></div>
+                  <div><dt className="text-xs text-muted-foreground">IR day trade (20%)</dt><dd>{brl(stats.irBrl)}</dd></div>
+                  <div><dt className="text-xs text-muted-foreground">Média por trade</dt><dd>{stats.avgBrl != null ? brl(stats.avgBrl) : '—'}</dd></div>
+                  <div><dt className="text-xs text-muted-foreground">Expectativa por trade</dt><dd>{stats.expectancyBrl != null ? brl(stats.expectancyBrl) : '—'}</dd></div>
+                  <div><dt className="text-xs text-muted-foreground">Fator de lucro</dt><dd>{stats.profitFactor != null ? stats.profitFactor.toLocaleString('pt-BR', { maximumFractionDigits: 2 }) : '—'}</dd></div>
+                  <div><dt className="text-xs text-muted-foreground">R médio por trade (líquido)</dt><dd className={toneOf(stats.avgRr)}>{stats.avgRr != null ? `${stats.avgRr > 0 ? '+' : ''}${stats.avgRr.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} R` : '—'}</dd></div>
+                  <div><dt className="text-xs text-muted-foreground">Drawdown máximo</dt><dd className={stats.maxDrawdownBrl > 0 ? 'text-destructive' : ''}>{stats.maxDrawdownBrl > 0 ? `-${brl(stats.maxDrawdownBrl)}` : brl(0)}</dd></div>
+                  <div><dt className="text-xs text-muted-foreground">Pior trade</dt><dd className={toneOf(stats.worstBrl)}>{brl(stats.worstBrl)}</dd></div>
+                  <div><dt className="text-xs text-muted-foreground">Abertas agora</dt><dd>{report.openCount}</dd></div>
+                </dl>
+
+                {report.equityCurve.length > 0 && (
+                  <div className="space-y-1">
+                    <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Curva de capital (líquido acumulado)</h4>
+                    <EquityCurve points={report.equityCurve} />
+                  </div>
+                )}
+
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <ReportGroupList title="PnL por ativo" groups={report.byAsset} />
+                  <ReportGroupList title="PnL por estratégia" groups={report.byStrategy} />
+                  <ReportGroupList title="PnL por horário" groups={report.byHour} />
+                </div>
+
+                {report.daily.length > 0 && (
+                  <div>
+                    <h4 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Resumo diário</h4>
+                    <ul className="divide-y divide-border/60 text-xs tabular-nums">
+                      {report.daily.slice(0, 7).map((day) => (
+                        <li key={day.day} className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 py-1.5">
+                          <span>{fmtDay(day.day)} · {day.trades} trade{day.trades === 1 ? '' : 's'} · {day.wins} acerto{day.wins === 1 ? '' : 's'} / {day.losses} perda{day.losses === 1 ? '' : 's'}</span>
+                          <span className={`shrink-0 text-right font-medium ${toneOf(day.netBrl)}`}>{brl(day.netBrl)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div>
+                  <h4 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Histórico de simulações encerradas</h4>
+                  <ul className="divide-y divide-border text-xs tabular-nums">
+                    {visibleHistory.map((simulation) => (
+                      <li key={simulation.id} className="flex flex-wrap justify-between gap-x-3 gap-y-0.5 py-2">
+                        <span className="min-w-0">
+                          {simulation.symbol} · {simulation.side === 'BUY' ? 'Compra' : 'Venda'} · {outcomeLabel[simulation.outcome ?? 'manual']} · {simulation.strategy ?? 'manual'}
+                          <span className="block text-muted-foreground">{time(simulation.openedAt)} → {simulation.closedAt ? time(simulation.closedAt) : '—'} · {simulation.entryPrice.toLocaleString('pt-BR')} → {(simulation.exitPrice ?? 0).toLocaleString('pt-BR')}</span>
+                        </span>
+                        <span className={`shrink-0 text-right ${toneOf(simulation.resultBrl)}`}>
+                          {brl(simulation.resultBrl ?? 0)}
+                          <span className="block text-[11px] text-muted-foreground">
+                            bruto {brl(simulation.grossBrl ?? simulation.resultBrl ?? 0)} · custos {brl(simulation.feesBrl ?? 0)} · IR {brl(simulation.irBrl ?? 0)}
+                          </span>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  {historyRows.length > 5 && (
+                    <Button type="button" variant="ghost" size="sm" className="mt-1 h-7" onClick={() => setShowAllHistory((value) => !value)}>
+                      {showAllHistory ? 'Mostrar menos' : `Ver todas (${historyRows.length})`}
+                    </Button>
+                  )}
+                </div>
+              </>
+            ) : (
+              <p className="text-xs text-muted-foreground">{simulations.some((simulation) => simulation.closedAt) ? 'Nenhuma simulação encerrada neste filtro.' : 'Nenhuma simulação encerrada ainda. O relatório aparece quando a primeira simulação for encerrada.'}</p>
+            )}
+
+            <p className="text-xs text-muted-foreground">
+              Resultado líquido = bruto − emolumentos B3 ({brl(B3_TRADING_COSTS.emolumentsPerContractSide.WIN)} por contrato/lado no WIN; {brl(B3_TRADING_COSTS.emolumentsPerContractSide.WDO)} no WDO) − corretagem ({brl(B3_TRADING_COSTS.brokeragePerContractSide)}) − IR day trade de {(B3_TRADING_COSTS.irRateDayTrade * 100).toLocaleString('pt-BR')}% sobre o ganho positivo, com slippage de {B3_TRADING_COSTS.slippageTicks} tick na saída. Valores de referência: confira a tabela vigente da B3 e da sua corretora. Registro salvo na sua conta, com cópia local neste navegador.
+            </p>
             <p className="text-xs text-muted-foreground">Saída automática: quando um alerta novo do TradingView grava um preço (tick) depois da abertura, a simulação fecha ao tocar o stop ou o alvo. É o preço do alerta, não cotação ao vivo.</p>
           </section>
         )}
         <p className="text-xs text-muted-foreground">“Simular entrada” abre a confirmação com entrada, stop, alvo e risco. A simulação fica salva na sua conta (com cópia local) e não envia ordem à corretora.</p>
-        <p className="text-xs text-muted-foreground">Notificações do navegador: com o botão de sino ativado, um sinal novo e utilizável avisa quando a aba está em segundo plano. Com o app fechado não há envio; isso exigiria um serviço de push.</p>
+        <p className="text-xs text-muted-foreground">Avisos: com o bipe e o sino (notificações do navegador) ativados, um sinal novo utilizável e o encerramento de uma simulação (stop, alvo ou manual) avisam quando a aba está em segundo plano. O painel também avisa e oferece “Testar reconexão” quando o bridge do Profit Pro fica mais de 2 min sem atualizar. Com o app fechado não há envio pelo navegador; isso exigiria um serviço de push ou os alertas do próprio bridge (Telegram/webhook).</p>
         {isLoading && <p className="text-sm text-muted-foreground">Carregando sinais…</p>}
         {error && <p role="alert" className="text-sm text-warning">Não foi possível atualizar os sinais. Confira sua conexão e o acesso de administrador; dados anteriores podem estar desatualizados.</p>}
         {data.length > 0 && (
@@ -709,6 +962,19 @@ export const B3Panel = () => {
                 <dt className="text-muted-foreground">Confiança</dt><dd className="text-right">{pending.preview.confidence}%</dd>
                 <dt className="text-muted-foreground">Sinal recebido</dt><dd className="text-right">{time(pending.preview.signalAt)}</dd>
               </dl>
+              <label className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                Estratégia (para o relatório)
+                <select
+                  value={pendingStrategy}
+                  onChange={(event) => setPendingStrategy(event.target.value)}
+                  className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                  aria-label="Estratégia da simulação"
+                >
+                  {STRATEGY_OPTIONS.map((option) => (
+                    <option key={option} value={option}>{option === 'manual' ? 'Manual' : option === 'cruzamento' ? 'Cruzamento de médias' : option === 'reversao' ? 'Reversão' : option === 'breakout' ? 'Breakout' : 'Pullback'}</option>
+                  ))}
+                </select>
+              </label>
               {pendingSizing && (
                 <div className="space-y-2 rounded-md border border-border p-2 text-xs">
                   <label className="flex items-center justify-between gap-2 text-muted-foreground">
@@ -739,6 +1005,9 @@ export const B3Panel = () => {
                   )}
                 </div>
               )}
+              <p className="rounded-md border border-border bg-muted/40 p-2 text-xs text-muted-foreground">
+                No resultado líquido entram emolumentos B3 ({brl(B3_TRADING_COSTS.emolumentsPerContractSide[pending.asset])} por contrato/lado), IR day trade de {(B3_TRADING_COSTS.irRateDayTrade * 100).toLocaleString('pt-BR')}% sobre o ganho positivo e slippage de {B3_TRADING_COSTS.slippageTicks} tick na saída; a entrada usa o preço do sinal. O alvo e o stop exibidos são preços de referência, sem custos.
+              </p>
               <p className="rounded-md border border-warning/30 bg-warning/10 p-2 text-xs text-warning">
                 Nenhuma ordem é enviada à corretora. A simulação fica salva na sua conta e não altera o saldo demo em USDT.
               </p>
@@ -758,7 +1027,7 @@ export const B3Panel = () => {
           <DialogHeader>
             <DialogTitle>Encerrar simulação</DialogTitle>
             <DialogDescription>
-              Informe o preço de saída. O resultado é teórico e fica registrado na sua conta.
+              Informe o preço de saída. O resultado líquido já desconta slippage de {B3_TRADING_COSTS.slippageTicks} tick na saída, emolumentos B3 e IR day trade de {(B3_TRADING_COSTS.irRateDayTrade * 100).toLocaleString('pt-BR')}% sobre o ganho; fica registrado na sua conta.
             </DialogDescription>
           </DialogHeader>
           {closing && (
@@ -784,10 +1053,15 @@ export const B3Panel = () => {
                 />
               </label>
               {closeResult ? (
-                <p className={`rounded-md border p-2 text-xs ${closeResult.brl > 0 ? 'border-success/30 bg-success/10 text-success' : closeResult.brl < 0 ? 'border-destructive/30 bg-destructive/10 text-destructive' : 'border-border bg-muted text-muted-foreground'}`}>
-                  {outcomeLabel[closeResult.outcome]} · {closeResult.points.toLocaleString('pt-BR')} pts · {brl(closeResult.brl)}
-                  {closeResult.rr != null ? ` · R:R ${closeResult.rr.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}` : ''}
-                </p>
+                <div className={`space-y-1 rounded-md border p-2 text-xs ${closeResult.brl > 0 ? 'border-success/30 bg-success/10 text-success' : closeResult.brl < 0 ? 'border-destructive/30 bg-destructive/10 text-destructive' : 'border-border bg-muted text-muted-foreground'}`}>
+                  <p className="font-medium">
+                    {outcomeLabel[closeResult.outcome]} · {closeResult.points.toLocaleString('pt-BR')} pts · líquido {brl(closeResult.brl)}
+                    {closeResult.rr != null ? ` · ${closeResult.rr > 0 ? '+' : ''}${closeResult.rr.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} R líquido` : ''}
+                  </p>
+                  <p className="opacity-90">
+                    Bruto {brl(closeResult.grossBrl)} · emolumentos {brl(closeResult.feesBrl)} · IR {brl(closeResult.irBrl)} · preço de saída com slippage {closeResult.exitFillPrice.toLocaleString('pt-BR')}
+                  </p>
+                </div>
               ) : (
                 <p className="text-xs text-muted-foreground">Informe um preço válido para ver o resultado.</p>
               )}

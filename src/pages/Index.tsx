@@ -1,6 +1,5 @@
 import { BybitPositionsPanel } from "@/components/BybitPositionsPanel";
 import { ExchangeOverviewPanel } from "@/components/ExchangeOverviewPanel";
-import { B3Panel } from "@/components/B3Panel";
 import { ExchangeApiKeysPanel } from "@/components/ExchangeApiKeysPanel";
 import { DemoEvaluationPanel } from "@/components/DemoEvaluationPanel";
 import { DailyPnLSummary } from "@/components/DailyPnLSummary";
@@ -13,7 +12,7 @@ import {
   LazyAdvancedAnalytics, LazySentimentDashboard,
   LazyOrderFlowDashboard, LazyTrailingStopVisual, LazyLiveMetricsPanel,
   LazyTradeHistoryTimeline, LazyAutoTraderSettings, LazyMLAdaptiveSettings,
-  LazyTraderProfileSettings, LazyResearchTab,
+  LazyTraderProfileSettings, LazyResearchTab, LazyB3Panel,
 } from "@/pages/Index.lazy";
 import SmartAlerts from "@/components/SmartAlerts";
 import { TradingChat } from "@/components/TradingChat";
@@ -61,7 +60,7 @@ const Index = () => (
           <DailyPnLSummary />
           <details className="workspace-disclosure">
             <summary><BarChart3 className="h-4 w-4 text-primary" aria-hidden="true" />Mini índice e mini dólar (B3)<ChevronDown className="disclosure-chevron ml-auto h-4 w-4" aria-hidden="true" /></summary>
-            <div className="py-5"><B3Panel /></div>
+            <div className="py-5"><LazyB3Panel /></div>
           </details>
           <details className="workspace-disclosure">
             <summary><Wallet className="h-4 w-4 text-primary" aria-hidden="true" />Corretoras e simulação<ChevronDown className="disclosure-chevron ml-auto h-4 w-4" aria-hidden="true" /></summary>

@@ -18,7 +18,16 @@ import {
   type B3Quote,
 } from '@/lib/b3MarketData';
 import { TradingViewWidget } from '@/lib/tradingViewWidget';
-import { AlertTriangle, BarChart3, ExternalLink } from 'lucide-react';
+import {
+  b3TabHidden, playB3Beep, readB3NotifyOn, readB3SoundOn, showB3BrowserNotification,
+} from '@/lib/b3Alerts';
+import { AlertTriangle, BarChart3, ExternalLink, RefreshCw, WifiOff } from 'lucide-react';
+
+/** Acima de 90 s o bridge é considerado atrasado; acima de 2 min, offline (alerta). */
+const BRIDGE_STALE_MS = 90_000;
+const BRIDGE_OFFLINE_MS = 2 * 60_000;
+
+type BridgeStatus = 'ativo' | 'atrasado' | 'offline' | 'sem-dados' | 'carregando';
 
 const INTERVALS: { value: B3ChartInterval; label: string }[] = [
   { value: 1, label: '1 min' },
@@ -65,6 +74,8 @@ const QuoteSummary = ({ quote, nowMs }: { quote?: B3Quote; nowMs: number }) => {
   }
   const freshness = quoteFreshnessLabel(quote.updatedAt, nowMs);
   const bridgeActive = freshness === 'bridge ativo';
+  const bridgeOffline = !bridgeActive && quote.updatedAt != null
+    && nowMs - Date.parse(quote.updatedAt) > BRIDGE_OFFLINE_MS;
   const meta: { label: string; value: string }[] = [
     { label: 'Abertura', value: quote.open != null ? formatB3Price(quote.open) : '—' },
     { label: 'Máx.', value: quote.high != null ? formatB3Price(quote.high) : '—' },
@@ -90,12 +101,12 @@ const QuoteSummary = ({ quote, nowMs }: { quote?: B3Quote; nowMs: number }) => {
             </span>
           )}
         </div>
-        <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+        <span className={`inline-flex items-center gap-1.5 text-[11px] ${bridgeOffline ? 'font-medium text-destructive' : bridgeActive ? 'text-muted-foreground' : 'text-warning'}`}>
           <span
             aria-hidden="true"
-            className={`h-1.5 w-1.5 rounded-full ${bridgeActive ? 'animate-pulse bg-success' : 'bg-muted-foreground/60'}`}
+            className={`h-1.5 w-1.5 rounded-full ${bridgeActive ? 'animate-pulse bg-success' : bridgeOffline ? 'bg-destructive' : 'bg-warning'}`}
           />
-          Profit Pro RTD · {freshness}
+          Profit Pro RTD · {bridgeOffline ? `bridge offline (${freshness})` : freshness}
         </span>
       </div>
       <dl className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
@@ -130,7 +141,17 @@ export const B3LiveCharts = () => {
   // O painel mora dentro de um <details> fechado; os dados só carregam quando fica visível.
   const [visible, setVisible] = useState(false);
   const host = useRef<HTMLElement>(null);
+  // O relógio dos contratos fica fixo na montagem; o frescor do bridge usa um
+  // relógio próprio atualizado a cada 15 s para o aviso aparecer sem recarregar.
   const [now] = useState(() => new Date());
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const lastBridgeAlert = useRef<BridgeStatus | null>(null);
+
+  useEffect(() => {
+    // window.setInterval: `setInterval` local é o estado do intervalo do gráfico.
+    const timer = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const element = host.current;
@@ -190,11 +211,55 @@ export const B3LiveCharts = () => {
   }, [winCandleRows, wdoCandleRows, interval]);
 
   const intervalLabel = INTERVALS.find((option) => option.value === interval)?.label ?? `${interval} min`;
-  const nowMs = Date.now();
 
   const refreshCandles = () => {
     void winCandlesQuery.refetch();
     void wdoCandlesQuery.refetch();
+  };
+
+  // Monitoramento do bridge: usa o heartbeat gravado pelo bridge em b3_quotes.
+  const latestBridgeUpdate = allQuotes
+    .map((quote) => quote.updatedAt)
+    .filter((value): value is string => Boolean(value) && Number.isFinite(Date.parse(value)))
+    .sort()
+    .pop() ?? null;
+  const bridgeAgeMs = latestBridgeUpdate != null ? Math.max(0, nowMs - Date.parse(latestBridgeUpdate)) : null;
+  const bridgeStatus: BridgeStatus = !visible || quotesQuery.isLoading
+    ? 'carregando'
+    : bridgeAgeMs == null
+      ? 'sem-dados'
+      : bridgeAgeMs <= BRIDGE_STALE_MS
+        ? 'ativo'
+        : bridgeAgeMs <= BRIDGE_OFFLINE_MS
+          ? 'atrasado'
+          : 'offline';
+
+  // Bipe/notificação quando o bridge cai (>2 min sem heartbeat) ou volta.
+  useEffect(() => {
+    if (!visible || bridgeStatus === 'carregando') return;
+    const previous = lastBridgeAlert.current;
+    lastBridgeAlert.current = bridgeStatus;
+    if (previous === null) return; // primeira leitura só mostra o aviso no painel
+    if (bridgeStatus === 'offline' && previous !== 'offline') {
+      if (readB3SoundOn()) playB3Beep('alert');
+      if (readB3NotifyOn() && b3TabHidden()) {
+        showB3BrowserNotification(
+          'Bridge B3 sem atualizar',
+          'O Profit Pro/bridge local está há mais de 2 min sem heartbeat. Cotações e candles podem estar atrasados.',
+          'b3-bridge',
+        );
+      }
+    } else if (bridgeStatus === 'ativo' && (previous === 'offline' || previous === 'atrasado')) {
+      if (readB3SoundOn()) playB3Beep('signal');
+    }
+  }, [visible, bridgeStatus]);
+
+  const bridgeOfflineMs = bridgeAgeMs != null ? bridgeAgeMs : null;
+  const bridgeMinutes = bridgeOfflineMs != null ? Math.max(1, Math.round(bridgeOfflineMs / 60_000)) : null;
+  const bridgeChecking = quotesQuery.isFetching || winCandlesQuery.isFetching || wdoCandlesQuery.isFetching;
+  const testReconnect = () => {
+    void quotesQuery.refetch();
+    if (source === 'profit') refreshCandles();
   };
 
   return (
@@ -260,6 +325,52 @@ export const B3LiveCharts = () => {
           </div>
         </div>
       </div>
+
+      {source === 'profit' && (bridgeStatus === 'offline' || bridgeStatus === 'atrasado' || bridgeStatus === 'sem-dados') && (
+        <div
+          role="alert"
+          aria-live="polite"
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs ${
+            bridgeStatus === 'offline'
+              ? 'border-destructive/40 bg-destructive/10 text-destructive'
+              : 'border-warning/40 bg-warning/10 text-warning'
+          }`}
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            {bridgeStatus === 'offline' ? (
+              <WifiOff aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+            ) : (
+              <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+            )}
+            <div className="space-y-0.5">
+              <p className="font-medium">
+                {bridgeStatus === 'offline'
+                  ? `Bridge/Profit Pro sem atualizar há ${bridgeMinutes != null ? `${bridgeMinutes} min` : 'mais de 2 min'}`
+                  : bridgeStatus === 'atrasado'
+                    ? `Bridge/Profit Pro atrasado${bridgeMinutes != null ? ` (${bridgeMinutes} min sem heartbeat)` : ''}`
+                    : 'Sem cotação do bridge para os contratos atuais'}
+              </p>
+              <p className="opacity-90">
+                {bridgeStatus === 'sem-dados'
+                  ? 'Confira se o Profit Pro está aberto e logado, se o RTD está ativo e se o bridge local (tools/profit-rtd-bridge) está rodando.'
+                  : 'Cotações e candles podem estar desatualizados. Verifique o Profit Pro (aberto, logado e com RTD ativo) e o bridge local; o aviso também pode chegar por Telegram/webhook se configurado no bridge.'}
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 shrink-0"
+            disabled={bridgeChecking}
+            onClick={testReconnect}
+            aria-label="Testar reconexão com o bridge do Profit Pro"
+          >
+            <RefreshCw aria-hidden="true" className={`mr-1.5 h-3.5 w-3.5 ${bridgeChecking ? 'animate-spin' : ''}`} />
+            {bridgeChecking ? 'Testando…' : 'Testar reconexão'}
+          </Button>
+        </div>
+      )}
 
       <B3TrendCards quotes={allQuotes} winSymbol={winSymbol} wdoSymbol={wdoSymbol} nowMs={nowMs} />
 

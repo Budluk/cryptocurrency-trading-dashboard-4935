@@ -20,6 +20,17 @@ export type B3PaperTradeRow = {
   result_points: number | null;
   result_brl: number | null;
   outcome: string | null;
+  /** Colunas opcionais do detalhamento (migracao b3_paper_trade_costs). */
+  strategy?: string | null;
+  gross_brl?: number | null;
+  fees_brl?: number | null;
+  ir_brl?: number | null;
+};
+
+const asFiniteNumber = (value: unknown): number | undefined => {
+  if (value == null) return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
 };
 
 const asOutcome = (value: string | null): B3SimulationOutcome | undefined =>
@@ -48,6 +59,7 @@ export function mapB3PaperTradeRow(row: B3PaperTradeRow): B3PaperSimulation {
     savedToAccount: true,
   };
   if (row.signal_id) simulation.signalId = row.signal_id;
+  if (typeof row.strategy === 'string' && row.strategy.trim()) simulation.strategy = row.strategy.trim();
   if (row.closed_at) {
     simulation.closedAt = row.closed_at;
     if (row.exit_price != null) simulation.exitPrice = Number(row.exit_price);
@@ -55,6 +67,12 @@ export function mapB3PaperTradeRow(row: B3PaperTradeRow): B3PaperSimulation {
     if (outcome) simulation.outcome = outcome;
     if (row.result_points != null) simulation.resultPoints = Number(row.result_points);
     if (row.result_brl != null) simulation.resultBrl = Number(row.result_brl);
+    const gross = asFiniteNumber(row.gross_brl);
+    const fees = asFiniteNumber(row.fees_brl);
+    const ir = asFiniteNumber(row.ir_brl);
+    if (gross != null) simulation.grossBrl = gross;
+    if (fees != null) simulation.feesBrl = fees;
+    if (ir != null) simulation.irBrl = ir;
   }
   return simulation;
 }
@@ -99,6 +117,7 @@ export async function insertB3PaperTrade(
       contracts: simulation.contracts,
       opened_at: simulation.openedAt,
       signal_at: simulation.signalAt,
+      strategy: simulation.strategy ?? null,
     })
     .select('*')
     .single();
@@ -121,6 +140,9 @@ export async function closeB3PaperTrade(
       result_points: result.points,
       result_brl: result.brl,
       outcome: result.outcome,
+      gross_brl: result.grossBrl,
+      fees_brl: result.feesBrl,
+      ir_brl: result.irBrl,
     })
     .eq('id', id)
     .select('id');

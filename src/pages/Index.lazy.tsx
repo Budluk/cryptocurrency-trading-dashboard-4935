@@ -14,6 +14,7 @@ const LiveMetricsPanel = lazy(() => import("@/components/LiveMetricsPanel").then
 const TradeHistoryTimeline = lazy(() => import("@/components/TradeHistoryTimeline").then(m => ({ default: m.TradeHistoryTimeline })));
 
 const ResearchTab = lazy(() => import("@/components/ResearchTab"));
+const B3Panel = lazy(() => import("@/components/B3Panel").then(m => ({ default: m.B3Panel })));
 const AutoTraderSettings = lazy(() => import("@/components/AutoTraderSettings").then(m => ({ default: m.AutoTraderSettings })));
 const MLAdaptiveSettings = lazy(() => import("@/components/MLAdaptiveSettings").then(m => ({ default: m.MLAdaptiveSettings })));
 const TraderProfileSettings = lazy(() => import("@/components/TraderProfileSettings").then(m => ({ default: m.TraderProfileSettings })));
@@ -102,5 +103,11 @@ export const LazyTradeHistoryTimeline = () => (
 export const LazyResearchTab = () => (
   <Suspense fallback={<ComponentSkeleton />}>
     <ResearchTab />
+  </Suspense>
+);
+
+export const LazyB3Panel = () => (
+  <Suspense fallback={<ComponentSkeleton />}>
+    <B3Panel />
   </Suspense>
 );

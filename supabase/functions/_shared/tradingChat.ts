@@ -25,8 +25,8 @@ const json = (d: unknown, status = 200) => new Response(JSON.stringify(d), { sta
 // e carrega os argumentos exatos da ação proposta, que são revalidados pelos
 // gates no instante da confirmação.
 const EXEC_TOOLS = new Set(['execute_order', 'execute_close', 'execute_set_stop']);
-/** Ações que exigem confirmação assinada; inclui a entrada paper B3. */
-const CONFIRM_TOOLS = new Set([...EXEC_TOOLS, 'open_b3_paper_trade']);
+/** Ações que exigem confirmação assinada; inclui entrada e encerramento paper B3. */
+const CONFIRM_TOOLS = new Set([...EXEC_TOOLS, 'open_b3_paper_trade', 'close_b3_paper_trade']);
 const CONFIRM_TTL_MS = 5 * 60 * 1000;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -79,6 +79,9 @@ export function describeAction(name: string, a: Record<string, unknown>): string
   if (name === 'execute_set_stop') return `AJUSTAR ${a.symbol}${a.stopLoss ? ' SL ' + a.stopLoss : ''}${a.takeProfit ? ' TP ' + a.takeProfit : ''}`;
   if (name === 'open_b3_paper_trade') {
     return `SIMULAR ENTRADA ${String(a.side ?? '').toUpperCase() === 'SELL' ? 'VENDA' : 'COMPRA'} ${a.contracts ?? 1}x ${a.symbol} (paper, sem ordem real)`;
+  }
+  if (name === 'close_b3_paper_trade') {
+    return `ENCERRAR SIMULAÇÃO PAPER ${a.symbol ?? a.id ?? ''}${a.exit_price != null ? ' a ' + a.exit_price : ' no preço RTD'} (sem ordem real)`;
   }
   return name;
 }
@@ -149,6 +152,24 @@ export function b3BridgeFreshness(updatedAt: unknown, now = Date.now()): { bridg
   return { bridgeActive: ageSeconds <= 90, ageSeconds };
 }
 
+/** Limite para alertar queda do bridge/Profit Pro (2 min sem heartbeat). */
+export const B3_BRIDGE_ALERT_SECONDS = 120;
+
+/**
+ * Monitoramento do bridge: ativo até 90 s, atrasado até 2 min e offline
+ * (com alerta) acima de 2 min sem gravação em b3_quotes.
+ */
+export function b3BridgeMonitor(
+  updatedAt: unknown, now = Date.now(),
+): { status: 'ativo' | 'atrasado' | 'offline'; ageSeconds: number | null; alert: boolean } {
+  const t = Date.parse(String(updatedAt ?? ''));
+  if (!Number.isFinite(t)) return { status: 'offline', ageSeconds: null, alert: true };
+  const ageSeconds = Math.max(0, Math.round((now - t) / 1000));
+  if (ageSeconds <= 90) return { status: 'ativo', ageSeconds, alert: false };
+  if (ageSeconds <= B3_BRIDGE_ALERT_SECONDS) return { status: 'atrasado', ageSeconds, alert: false };
+  return { status: 'offline', ageSeconds, alert: true };
+}
+
 // ---- Regras B3 espelhadas do painel (src/lib/b3Contracts.ts e b3Paper.ts) -----
 // Tudo abaixo é paper: nenhuma ordem é enviada nem gravada como execução real.
 const B3_HOLIDAYS = new Set([
@@ -201,6 +222,75 @@ export function b3RoundToTick(asset: 'WIN' | 'WDO', price: number): number {
   return asset === 'WIN' ? Math.round(price / 5) * 5 : Math.round(price * 2) / 2;
 }
 
+// Custos e travas extras (espelham src/lib/b3Paper.ts e src/lib/b3Contracts.ts).
+const B3_EMOLUMENTS: Record<'WIN' | 'WDO', number> = { WIN: 0.25, WDO: 0.2 };
+const B3_SLIPPAGE_TICKS = 1;
+const B3_IR_RATE = 0.2;
+const B3_FIRST_MINUTES = 5;
+const B3_LAST_MINUTES = 5;
+const B3_STOP_COOLDOWN_MIN = 15;
+const b3Round2 = (v: number) => Math.round(v * 100) / 100;
+const b3Round1 = (v: number) => Math.round(v * 10) / 10;
+const b3TickSize = (asset: 'WIN' | 'WDO') => asset === 'WIN' ? 5 : 0.5;
+
+/** Preço com slippage adverso de 1 tick na entrada ou na saída. */
+export function b3AdverseFill(
+  asset: 'WIN' | 'WDO', side: 'BUY' | 'SELL', price: number, action: 'entry' | 'exit',
+  ticks = B3_SLIPPAGE_TICKS,
+): number {
+  if (!(price > 0) || !Number.isFinite(price)) return price;
+  const step = b3TickSize(asset) * Math.max(0, ticks);
+  const up = (action === 'entry' && side === 'BUY') || (action === 'exit' && side === 'SELL');
+  return b3RoundToTick(asset, up ? price + step : price - step);
+}
+
+/** Resultado líquido de uma operação paper: slippage de saída + emolumentos B3 + IR 20%. */
+export function b3NetTradeResult(
+  asset: 'WIN' | 'WDO', side: 'BUY' | 'SELL', entryPrice: number, exitPrice: number,
+  contracts: number, pv: number,
+): { exitFillPrice: number; pontos: number; brutoBrl: number; emolumentosBrl: number; irBrl: number; liquidoBrl: number } {
+  const n = Math.max(1, Math.floor(contracts) || 1);
+  const exitFillPrice = b3AdverseFill(asset, side, exitPrice, 'exit');
+  const pontos = (exitFillPrice - entryPrice) * (side === 'BUY' ? 1 : -1);
+  const brutoBrl = pontos * pv * n;
+  const emolumentosBrl = b3Round2(B3_EMOLUMENTS[asset] * n * 2);
+  const irBrl = b3Round2(Math.max(0, brutoBrl - emolumentosBrl) * B3_IR_RATE);
+  return {
+    exitFillPrice,
+    pontos: b3Round2(pontos),
+    brutoBrl: b3Round2(brutoBrl),
+    emolumentosBrl,
+    irBrl,
+    liquidoBrl: b3Round2(brutoBrl - emolumentosBrl - irBrl),
+  };
+}
+
+/** Véspera de feriado em dia útil (ex.: 24/12 e 31/12): liquidez reduzida. */
+export function b3HolidayEve(day: string): boolean {
+  const t = Date.parse(`${day}T12:00:00Z`);
+  if (!Number.isFinite(t)) return false;
+  const wd = new Date(t).getUTCDay();
+  if (wd < 1 || wd > 5 || B3_HOLIDAYS.has(day)) return false;
+  const next = new Date(t + 86_400_000).toISOString().slice(0, 10);
+  const nextWd = new Date(`${next}T12:00:00Z`).getUTCDay();
+  // Só conta quando o dia seguinte é um dia útil que não terá pregão (feriado).
+  return nextWd >= 1 && nextWd <= 5 && B3_HOLIDAYS.has(next);
+}
+
+/** Travas de horário/calendário do paper: primeiros/últimos 5 min, janela de baixa liquidez e véspera de feriado. */
+export function b3PaperTimeGate(now: Date): string | null {
+  const { day, minute } = b3BrtParts(now);
+  const wd = new Date(`${day}T12:00:00Z`).getUTCDay();
+  if (wd < 1 || wd > 5 || B3_HOLIDAYS.has(day)) return 'Pregão fechado (09:00–17:50 BRT) — não é entrada atual.';
+  const start = B3_LATE_OPEN_DAYS.has(day) ? 780 : 540;
+  if (minute < start || minute > 1070) return 'Pregão fechado (09:00–17:50 BRT) — não é entrada atual.';
+  if (B3_BLOCKED_UTC_HOURS.has(now.getUTCHours())) return 'Horário bloqueado pelo robô (baixa liquidez); tente fora da janela.';
+  if (minute < start + B3_FIRST_MINUTES) return 'Primeiros 5 minutos do pregão: formação de preço/leilão — aguarde a abertura estabilizar.';
+  if (minute > 1070 - B3_LAST_MINUTES) return 'Últimos 5 minutos do pregão: evitar entrada perto do fechamento.';
+  if (b3HolidayEve(day)) return 'Véspera de feriado: liquidez reduzida — paper bloqueado hoje.';
+  return null;
+}
+
 const b3AssetOf = (symbol: string): 'WIN' | 'WDO' => symbol.startsWith('WDO') ? 'WDO' : 'WIN';
 const b3Mean = (a: number[]) => a.reduce((s, v) => s + v, 0) / (a.length || 1);
 const b3Std = (a: number[]) => { const m = b3Mean(a); return Math.sqrt(b3Mean(a.map((v) => (v - m) ** 2))); };
@@ -217,7 +307,8 @@ const b3Num = (v: unknown): number | null => {
 export type B3BacktestTrade = {
   side: 'BUY' | 'SELL'; entrada: number; stop: number; alvo: number; contratos: number;
   abertura: string; fechamento: string; resultado: 'target' | 'stop' | 'open';
-  pontos: number; brl: number; riscoPorContrato: number; ambiguo: boolean;
+  pontos: number; brl: number; brutoBrl: number; emolumentosBrl: number; irBrl: number;
+  riscoPorContrato: number; ambiguo: boolean;
 };
 
 /**
@@ -254,12 +345,20 @@ export function b3BacktestEntries(
   }
 
   const trades: B3BacktestTrade[] = [];
-  let cooldownUntil = -1, streak = 0, kills = 0, dailyBrl = 0, dailyHalted = false;
+  let cooldownUntil = -1, stopCooldownUntil = -1, streak = 0, kills = 0, dailyBrl = 0, dailyHalted = false;
   let day = rows.length ? b3BrtParts(new Date(rows[0].bucket_start)).day : '';
   for (let i = 21; i < rows.length - 1 && !dailyHalted; i++) {
-    const rowDay = b3BrtParts(new Date(rows[i].bucket_start)).day;
+    const rowDate = new Date(rows[i].bucket_start);
+    const { day: rowDay, minute: rowMinute } = b3BrtParts(rowDate);
     if (rowDay !== day) { day = rowDay; dailyBrl = 0; streak = 0; }
-    if (i < cooldownUntil) continue;
+    if (i < cooldownUntil || i < stopCooldownUntil) continue;
+    // Travas espelhadas do painel: dia útil, sem véspera de feriado, fora dos
+    // primeiros/últimos 5 min, fora da janela de baixa liquidez (horas UTC).
+    const rowWeekday = new Date(`${rowDay}T12:00:00Z`).getUTCDay();
+    if (rowWeekday < 1 || rowWeekday > 5 || B3_HOLIDAYS.has(rowDay) || b3HolidayEve(rowDay)) continue;
+    const rowStart = B3_LATE_OPEN_DAYS.has(rowDay) ? 780 : 540;
+    if (rowMinute < rowStart + B3_FIRST_MINUTES || rowMinute > 1070 - B3_LAST_MINUTES) continue;
+    if (B3_BLOCKED_UTC_HOURS.has(rowDate.getUTCHours())) continue;
     const c = rows[i], p = Number(c.close);
     const win20 = closes.slice(i - 20, i + 1);
     const m = b3Mean(win20), s = b3Std(win20);
@@ -280,11 +379,13 @@ export function b3BacktestEntries(
       else if (p > m + 1.5 * s && p < Number(rows[i - 1].close)) side = 'SELL';
     }
     if (!side) continue;
-    const dist = Math.min(stopBase, p * B3_MAX_STOP_PCT);
-    const stop = b3RoundToTick(asset, side === 'BUY' ? p - dist : p + dist);
-    const riskPerContract = Math.abs(p - stop) * pv;
+    // Entrada com slippage adverso de 1 tick; stop/alvo e risco saem do preço preenchido.
+    const entry = b3AdverseFill(asset, side, p, 'entry');
+    const dist = Math.min(stopBase, entry * B3_MAX_STOP_PCT);
+    const stop = b3RoundToTick(asset, side === 'BUY' ? entry - dist : entry + dist);
+    const riskPerContract = Math.abs(entry - stop) * pv;
     if (!(riskPerContract > 0)) { candlesInvalidos++; continue; }
-    const target = b3RoundToTick(asset, side === 'BUY' ? p + Math.abs(p - stop) * rr : p - Math.abs(p - stop) * rr);
+    const target = b3RoundToTick(asset, side === 'BUY' ? entry + Math.abs(entry - stop) * rr : entry - Math.abs(entry - stop) * rr);
     const contracts = Math.max(1, Math.min(20, Math.floor((capital * B3_RISK_PER_TRADE) / riskPerContract)));
     let outcome: 'target' | 'stop' | 'open' = 'open';
     let exit = Number(closes[closes.length - 1]), exitIdx = rows.length - 1, ambiguo = false;
@@ -296,17 +397,19 @@ export function b3BacktestEntries(
       if (hitStop) { outcome = 'stop'; exit = stop; exitIdx = j; break; }
       if (hitTarget) { outcome = 'target'; exit = target; exitIdx = j; break; }
     }
-    const pontos = (exit - p) * (side === 'BUY' ? 1 : -1);
-    const brl = pontos * pv * contracts;
+    const net = b3NetTradeResult(asset, side, entry, exit, contracts, pv);
+    const brl = net.liquidoBrl;
     trades.push({
-      side, entrada: p, stop, alvo: target, contratos: contracts,
+      side, entrada: entry, stop, alvo: target, contratos: contracts,
       abertura: rows[i].bucket_start, fechamento: rows[exitIdx].bucket_start,
-      resultado: outcome, pontos: Math.round(pontos * 100) / 100, brl: Math.round(brl * 100) / 100,
+      resultado: outcome, pontos: net.pontos, brl,
+      brutoBrl: net.brutoBrl, emolumentosBrl: net.emolumentosBrl, irBrl: net.irBrl,
       riscoPorContrato: Math.round(riskPerContract * 100) / 100, ambiguo,
     });
     dailyBrl += brl;
     streak = brl < 0 ? streak + 1 : 0;
     if (dailyBrl <= -(capital * B3_DAILY_LOSS_PCT / 100)) dailyHalted = true;
+    if (outcome === 'stop') stopCooldownUntil = exitIdx + B3_STOP_COOLDOWN_MIN;
     if (streak >= 3) { kills++; cooldownUntil = exitIdx + 180; streak = 0; }
     i = exitIdx;
   }
@@ -320,6 +423,60 @@ export function b3BacktestEntries(
     curStreak = t.brl < 0 ? curStreak + 1 : 0;
     maxStreak = Math.max(maxStreak, curStreak);
   }
+  const liquidoBrl = b3Round2(trades.reduce((s, t) => s + t.brl, 0));
+  const brutoBrl = b3Round2(trades.reduce((s, t) => s + t.brutoBrl, 0));
+  const emolumentosBrl = b3Round2(trades.reduce((s, t) => s + t.emolumentosBrl, 0));
+  const irBrl = b3Round2(trades.reduce((s, t) => s + t.irBrl, 0));
+  const winsSum = wins.reduce((s, t) => s + t.brl, 0);
+  const lossesSum = Math.abs(losses.reduce((s, t) => s + t.brl, 0));
+  const profitFactor = lossesSum > 0 ? b3Round2(winsSum / lossesSum) : null;
+  const expectativaBrl = trades.length ? b3Round2(liquidoBrl / trades.length) : null;
+
+  // Resumo diário (BRT) e % de dias positivos.
+  const byDay = new Map<string, number>();
+  for (const t of trades) {
+    const d = b3BrtParts(new Date(t.abertura)).day;
+    byDay.set(d, (byDay.get(d) ?? 0) + t.brl);
+  }
+  const dias = [...byDay.values()];
+  const diasPositivosPct = dias.length ? b3Round1((dias.filter((v) => v > 0).length / dias.length) * 100) : null;
+
+  // Desempenho por horário de abertura (hora BRT).
+  const byHour = new Map<number, { trades: number; liquidoBrl: number; acertos: number }>();
+  for (const t of trades) {
+    const h = Math.floor(b3BrtParts(new Date(t.abertura)).minute / 60);
+    const g = byHour.get(h) ?? { trades: 0, liquidoBrl: 0, acertos: 0 };
+    g.trades += 1;
+    g.liquidoBrl = b3Round2(g.liquidoBrl + t.brl);
+    if (t.brl > 0) g.acertos += 1;
+    byHour.set(h, g);
+  }
+  const porHorario = [...byHour.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([hour, g]) => ({
+      hora: `${String(hour).padStart(2, '0')}h BRT`, trades: g.trades, liquidoBrl: g.liquidoBrl,
+      taxaAcertoPct: g.trades ? b3Round1((g.acertos / g.trades) * 100) : null,
+    }));
+
+  // Walk-forward simples: primeira metade (amostra) x segunda metade (validação).
+  const halfMetrics = (list: B3BacktestTrade[]) => {
+    const w = list.filter((t) => t.brl > 0);
+    const l = list.filter((t) => t.brl < 0);
+    const net = b3Round2(list.reduce((s, t) => s + t.brl, 0));
+    const lSum = Math.abs(l.reduce((s, t) => s + t.brl, 0));
+    return {
+      entradas: list.length,
+      liquidoBrl: net,
+      taxaAcertoPct: list.length ? b3Round1((w.length / list.length) * 100) : null,
+      expectativaBrl: list.length ? b3Round2(net / list.length) : null,
+      profitFactor: lSum > 0 ? b3Round2(w.reduce((s, t) => s + t.brl, 0) / lSum) : null,
+    };
+  };
+  const half = Math.floor(trades.length / 2);
+  const walkForward = trades.length >= 2
+    ? { primeiraMetade: halfMetrics(trades.slice(0, half)), segundaMetade: halfMetrics(trades.slice(half)) }
+    : null;
+
   return {
     simbolo: symbol, estrategia: strategy, rr, stopBase, capital,
     velas: rows.length, de: rows[0]?.bucket_start ?? null, ate: rows[rows.length - 1]?.bucket_start ?? null,
@@ -327,12 +484,14 @@ export function b3BacktestEntries(
     entradas: trades.length, acertos: wins.length, stops: losses.length,
     abertas: trades.filter((t) => t.resultado === 'open').length,
     taxaAcerto: trades.length ? Math.round((wins.length / trades.length) * 1000) / 10 : null,
-    liquidoBrl: Math.round(trades.reduce((s, t) => s + t.brl, 0) * 100) / 100,
+    liquidoBrl, brutoBrl, emolumentosBrl, irBrl,
+    expectativaBrl, profitFactor, diasPositivosPct,
     piorPerdaBrl: losses.length ? Math.min(...losses.map((t) => t.brl)) : 0,
     drawdownMaxBrl: Math.round(maxDd * 100) / 100,
     maiorSequenciaPerdas: maxStreak, killSwitchAcionado: kills, limiteDiarioAtingido: dailyHalted,
+    porHorario, walkForward,
     operacoes: trades.slice(-12),
-    aviso: 'Backtest paper sobre candles reais do Profit Pro; sem ordens nem gravações, sem corretagem/slippage/IR. Amostra curta não garante resultado futuro.',
+    aviso: 'Backtest paper sobre candles reais do Profit Pro; sem ordens nem gravações. Resultado líquido com slippage de 1 tick por lado, emolumentos B3 e IR day trade de 20%; travas de horário/calendário e cooldown pós-stop espelham o painel. Amostra curta não garante resultado futuro.',
   };
 }
 
@@ -352,8 +511,8 @@ export function b3PaperEntryCheck(params: {
   const pv = b3PointValue(symbol);
   if (!pv || !/^(WIN|WDO)[A-Z]\d{2}$/.test(symbol)) return { allowed: false as const, reason: 'Símbolo B3 inválido (use o contrato ativo, ex.: WING27 ou WDOF27).' };
   if (!isB3Symbol(symbol, now)) return { allowed: false as const, reason: `Contrato ${symbol} fora da vigência (ativo: ${b3ActiveContract(asset, now) ?? '—'}).` };
-  if (!b3SessionOpen(now)) return { allowed: false as const, reason: 'Pregão fechado (09:00–17:50 BRT) — não é entrada atual.' };
-  if (B3_BLOCKED_UTC_HOURS.has(now.getUTCHours())) return { allowed: false as const, reason: 'Horário bloqueado pelo robô (baixa liquidez); tente fora da janela.' };
+  const timeBlock = b3PaperTimeGate(now);
+  if (timeBlock) return { allowed: false as const, reason: timeBlock };
 
   const qPrice = b3Num(quote?.price);
   const fresh = b3BridgeFreshness(quote?.updated_at, now.getTime());
@@ -442,14 +601,22 @@ export function b3PaperEntryCheck(params: {
   const blacklisted = assetClosed.some((r) => b3BrtParts(new Date(r.closed_at)).day === today) &&
     (trailingStops >= 3 || (assetClosed.length >= 5 && wins / assetClosed.length < 0.35));
 
+  const lastAssetStop = [...assetClosed].reverse().find((r) => r.outcome === 'stop');
+  const lastStopMs = lastAssetStop?.closed_at ? Date.parse(lastAssetStop.closed_at) : NaN;
+  const cooldownMs = B3_STOP_COOLDOWN_MIN * 60_000;
+  const cooldownUntilMs = Number.isFinite(lastStopMs) && now.getTime() >= lastStopMs && now.getTime() < lastStopMs + cooldownMs
+    ? lastStopMs + cooldownMs : NaN;
+  const cooldownUntil = Number.isFinite(cooldownUntilMs) ? new Date(cooldownUntilMs).toISOString() : null;
+
   const limits = {
     dailyPnlBrl: Math.round(dailyPnl * 100) / 100, tradesToday,
     openPositions: open.length, openForAsset: open.filter((r) => String(r.asset) === asset).length,
-    consecutiveLosses, blacklisted,
+    consecutiveLosses, blacklisted, cooldownUntil,
   };
   if (dailyPnl <= -(capital * B3_DAILY_LOSS_PCT / 100)) return { allowed: false as const, reason: `Limite de perda diária de ${B3_DAILY_LOSS_PCT}% atingido (R$ ${dailyPnl.toFixed(2)}).`, limits };
   if (killActive) return { allowed: false as const, reason: 'Kill switch: 3 perdas seguidas; pausa de 3h.', limits };
   if (blacklisted) return { allowed: false as const, reason: 'Ativo em blacklist (3 stops seguidos ou win rate < 35%).', limits };
+  if (cooldownUntil) return { allowed: false as const, reason: `Cooldown pós-stop: aguarde ${B3_STOP_COOLDOWN_MIN} min após o último stop em ${asset}.`, limits };
   if (limits.openForAsset > 0) return { allowed: false as const, reason: 'Já existe uma simulação paper aberta deste ativo.', limits };
   if (limits.openPositions >= 5) return { allowed: false as const, reason: 'Limite de 5 posições paper abertas atingido.', limits };
   if (limits.tradesToday >= 20) return { allowed: false as const, reason: 'Limite de 20 trades paper hoje atingido.', limits };
@@ -465,6 +632,124 @@ export function b3PaperEntryCheck(params: {
       quoteTime: quote.quote_time ?? quote.updated_at,
     },
     limits,
+  };
+}
+
+export type B3PaperReportOpts = { asset?: unknown; outcome?: unknown; from?: unknown; to?: unknown; capital?: unknown };
+
+/**
+ * Relatório do paper a partir das linhas de b3_paper_trades: curva de capital,
+ * PnL por ativo/estratégia/horário, resumo diário, expectância, profit factor,
+ * drawdown e % de dias positivos. Somente leitura; nunca envia ordem.
+ */
+export function b3PaperReportRows(rows: any[], opts: B3PaperReportOpts = {}) {
+  const all = Array.isArray(rows) ? rows : [];
+  const assetFilter = String(opts.asset ?? 'all').toUpperCase();
+  const outcomeFilter = String(opts.outcome ?? 'all').toLowerCase();
+  const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+  const fromDay = typeof opts.from === 'string' && dayRe.test(opts.from) ? opts.from : '';
+  const toDay = typeof opts.to === 'string' && dayRe.test(opts.to) ? opts.to : '';
+  const closedAll = all
+    .filter((r) => !!r?.closed_at && b3Num(r?.result_brl) != null && Number.isFinite(Date.parse(r.closed_at)))
+    .sort((a, b) => Date.parse(a.closed_at) - Date.parse(b.closed_at));
+  const closed = closedAll.filter((r) => {
+    if (assetFilter !== 'ALL' && String(r.asset ?? '').toUpperCase() !== assetFilter) return false;
+    if (outcomeFilter !== 'all' && String(r.outcome ?? 'manual').toLowerCase() !== outcomeFilter) return false;
+    const day = b3BrtParts(new Date(r.closed_at)).day;
+    if (fromDay && day < fromDay) return false;
+    if (toDay && day > toDay) return false;
+    return true;
+  });
+  const values = closed.map((r) => Number(r.result_brl));
+  const wins = values.filter((v) => v > 0);
+  const losses = values.filter((v) => v < 0);
+  const net = b3Round2(values.reduce((s, v) => s + v, 0));
+  const winsSum = wins.reduce((s, v) => s + v, 0);
+  const lossSum = Math.abs(losses.reduce((s, v) => s + v, 0));
+  let run = 0, peak = 0, maxDd = 0;
+  const curva = closed.map((r) => {
+    run += Number(r.result_brl);
+    peak = Math.max(peak, run);
+    maxDd = Math.min(maxDd, run - peak);
+    return { em: r.closed_at, acumuladoBrl: b3Round2(run) };
+  });
+  const group = (keyOf: (r: any) => string, labelOf: (key: string) => string) => {
+    const map = new Map<string, number[]>();
+    for (const r of closed) {
+      const key = keyOf(r);
+      const list = map.get(key) ?? [];
+      list.push(Number(r.result_brl));
+      map.set(key, list);
+    }
+    return [...map.entries()].map(([key, list]) => ({
+      chave: key, rotulo: labelOf(key), trades: list.length,
+      liquidoBrl: b3Round2(list.reduce((s, v) => s + v, 0)),
+      taxaAcertoPct: list.length ? b3Round1((list.filter((v) => v > 0).length / list.length) * 100) : null,
+    })).sort((a, b) => a.chave.localeCompare(b.chave));
+  };
+  const porAtivo = group((r) => String(r.asset ?? '?').toUpperCase(), (k) => k);
+  const porEstrategia = group(
+    (r) => String(r.strategy ?? 'manual').trim() || 'manual',
+    (k) => (k === 'manual' ? 'Manual (sem estratégia)' : k),
+  );
+  const porHorario = group(
+    (r) => {
+      const ms = Date.parse(r.opened_at);
+      return Number.isFinite(ms) ? String(Math.floor(b3BrtParts(new Date(ms)).minute / 60)).padStart(2, '0') : '--';
+    },
+    (k) => (k === '--' ? 'Horário inválido' : `${k}h BRT`),
+  );
+  const porDia = group(
+    (r) => b3BrtParts(new Date(r.closed_at)).day,
+    (k) => k,
+  ).sort((a, b) => b.chave.localeCompare(a.chave));
+  const dayMap = new Map<string, number>();
+  for (const r of closed) {
+    const d = b3BrtParts(new Date(r.closed_at)).day;
+    dayMap.set(d, (dayMap.get(d) ?? 0) + Number(r.result_brl));
+  }
+  const dayValues = [...dayMap.values()];
+  const capital = Math.min(Math.max(b3Num(opts.capital) ?? 10000, 1000), 10_000_000);
+  const withCosts = closed.filter((r) => b3Num(r.gross_brl) != null || b3Num(r.fees_brl) != null || b3Num(r.ir_brl) != null);
+  const brutoBrl = b3Round2(withCosts.reduce((s, r) => s + (b3Num(r.gross_brl) ?? Number(r.result_brl)), 0));
+  const emolumentosBrl = b3Round2(withCosts.reduce((s, r) => s + (b3Num(r.fees_brl) ?? 0), 0));
+  const irBrl = b3Round2(withCosts.reduce((s, r) => s + (b3Num(r.ir_brl) ?? 0), 0));
+  return {
+    resumo: {
+      total: all.length,
+      abertas: all.filter((r) => !r?.closed_at).length,
+      encerradas: closed.length,
+      acertos: wins.length,
+      perdas: losses.length,
+      taxaAcertoPct: closed.length ? b3Round1((wins.length / closed.length) * 100) : null,
+      liquidoBrl: net,
+      tradesComCustos: withCosts.length,
+      brutoBrl,
+      emolumentosBrl,
+      irBrl,
+      resultadoPctCapital: b3Round2((net / capital) * 100),
+      expectativaBrl: closed.length ? b3Round2(net / closed.length) : null,
+      profitFactor: lossSum > 0 ? b3Round2(winsSum / lossSum) : null,
+      drawdownMaxBrl: b3Round2(Math.abs(maxDd)),
+      piorTradeBrl: values.length ? b3Round2(Math.min(...values)) : 0,
+      diasPositivosPct: dayValues.length ? b3Round1((dayValues.filter((v) => v > 0).length / dayValues.length) * 100) : null,
+    },
+    curva,
+    porAtivo,
+    porEstrategia,
+    porHorario,
+    porDia,
+    operacoes: closed.slice(-30).map((r) => ({
+      id: r.id, ativo: r.asset, contrato: r.symbol, lado: r.side, contratos: r.contracts,
+      estrategia: String(r.strategy ?? 'manual').trim() || 'manual',
+      entrada: r.entry_price, saida: r.exit_price, resultado: r.outcome ?? 'manual',
+      liquidoBrl: b3Round2(Number(r.result_brl)),
+      ...(b3Num(r.gross_brl) != null ? { brutoBrl: b3Round2(Number(r.gross_brl)) } : {}),
+      ...(b3Num(r.fees_brl) != null ? { emolumentosBrl: b3Round2(Number(r.fees_brl)) } : {}),
+      ...(b3Num(r.ir_brl) != null ? { irBrl: b3Round2(Number(r.ir_brl)) } : {}),
+      abertaEm: r.opened_at, fechadaEm: r.closed_at,
+    })),
+    filtro: { ativo: assetFilter, resultado: outcomeFilter, de: fromDay || null, ate: toDay || null },
   };
 }
 
@@ -518,10 +803,26 @@ async function runB3Market(db: any, a: any) {
     if (!bySymbol[s]) bySymbol[s] = [];
     if (bySymbol[s].length < limit) bySymbol[s].push(row);
   }
+  const latestUpdated = quotes
+    .map((q: any) => String(q.updated_at ?? ''))
+    .filter((v: string) => Number.isFinite(Date.parse(v)))
+    .sort()
+    .pop() ?? null;
+  const bridge = b3BridgeMonitor(latestUpdated, now);
   const payload = {
     fonte: 'Profit Pro RTD via bridge local (tabelas b3_quotes e b3_candles_1m; candles de 1 min)',
     agora: new Date(now).toISOString(),
     contratos: requested,
+    bridge: {
+      ...bridge,
+      ultimaGravacao: latestUpdated,
+      limiteAlertaSegundos: B3_BRIDGE_ALERT_SECONDS,
+      mensagem: bridge.status === 'ativo'
+        ? 'Bridge/Profit Pro ativo (heartbeat recente).'
+        : bridge.status === 'atrasado'
+          ? 'Bridge/Profit Pro atrasado (mais de 90 s sem heartbeat); confira o Profit Pro e o bridge local.'
+          : 'Bridge/Profit Pro sem atualizar há mais de 2 min (ou sem heartbeat): cotações podem estar atrasadas. Verifique se o Profit Pro está aberto, logado e com RTD ativo, e reinicie o bridge se necessário.',
+    },
     cotacoes: quotes.map((q: any) => ({ ...q, ...b3BridgeFreshness(q.updated_at, now) })),
     candles: Object.fromEntries(Object.entries(bySymbol).map(([s, rows]) => [s, summarizeB3Candles(rows)])),
     aviso: 'Cotação/candles do Profit Pro; o preço dos sinais é o do alerta, não a cotação. Nada aqui envia ordem.',
@@ -560,7 +861,126 @@ async function runB3PaperTrades(db: any, userId: string, a: any) {
     out: cut({
       resumo: { total: rows.length, abertas, encerradas: encerradas.length, acertos, resultadoTotalBrl: Number(resultadoTotal.toFixed(2)) },
       trades: rows,
-      aviso: 'Simulações paper (nunca ordem real); resultado teórico sem custos.',
+      aviso: 'Simulações paper (nunca ordem real); resultado líquido conforme gravado (o painel e o chat aplicam slippage de 1 tick, emolumentos B3 e IR de 20%). Para curva de capital e PnL por ativo/estratégia use get_b3_paper_report.',
+    }),
+  };
+}
+
+async function runB3PaperReport(db: any, userId: string, a: any) {
+  if (userId === ANON_ID) return { out: 'Faça login no app para ver o relatório do paper B3.' };
+  const { data, error } = await db.from('b3_paper_trades')
+    .select('*').eq('user_id', userId).order('opened_at', { ascending: true }).limit(500);
+  if (error) return { out: 'Não consegui ler as simulações B3 agora (tente de novo).' };
+  const report = b3PaperReportRows((data ?? []) as any[], a);
+  return {
+    out: cut({
+      fonte: 'b3_paper_trades (simulações paper do usuário; nunca ordem real)',
+      ...report,
+      aviso: 'Relatório paper; resultado líquido conforme gravado (painel/chat aplicam slippage de 1 tick, emolumentos B3 e IR day trade de 20%). Custos estimados; confira a tabela vigente da B3/corretora.',
+    }),
+  };
+}
+
+async function runB3PaperClose(db: any, userId: string, a: any, dryRun: boolean): Promise<ToolResult> {
+  if (userId === ANON_ID) return { out: 'Faça login no app antes de encerrar uma simulação paper B3.' };
+  const { data, error } = await db.from('b3_paper_trades')
+    .select('*').eq('user_id', userId).is('closed_at', null).order('opened_at', { ascending: false }).limit(50);
+  if (error) return { out: 'Não consegui ler suas simulações paper agora (tente de novo).' };
+  const rows = (data ?? []) as any[];
+  const id = a.id != null ? String(a.id) : '';
+  const symbol = String(a.symbol ?? '').trim().toUpperCase();
+  const target = id
+    ? rows.find((r) => String(r.id) === id)
+    : symbol
+      ? rows.find((r) => String(r.symbol).toUpperCase() === symbol)
+      : rows[0];
+  if (!target) {
+    return { out: 'Nenhuma simulação paper aberta encontrada para encerrar. Nada foi alterado e nenhuma ordem foi enviada.' };
+  }
+  let exitPrice = b3Num(a.exit_price);
+  if (exitPrice == null) {
+    const quotes = await readB3Quotes(db, [String(target.symbol)]);
+    const q = quotes?.[0];
+    const fresh = b3BridgeFreshness(q?.updated_at, Date.now());
+    if (!q || !fresh.bridgeActive) {
+      return { out: 'Informe exit_price: a cotação RTD do Profit Pro está ausente ou com mais de 90 s. Nada foi alterado.' };
+    }
+    exitPrice = b3Num(q.price);
+  }
+  if (!exitPrice || exitPrice <= 0) return { out: 'Preço de saída inválido. Nada foi alterado.' };
+  const asset: 'WIN' | 'WDO' = String(target.asset).toUpperCase() === 'WDO' ? 'WDO' : 'WIN';
+  const pv = b3PointValue(target.symbol) ?? (asset === 'WIN' ? 0.2 : 10);
+  const side: 'BUY' | 'SELL' = String(target.side).toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+  const contracts = Math.max(1, Math.floor(b3Num(target.contracts) ?? 1));
+  const entry = Number(target.entry_price);
+  if (!(entry > 0)) return { out: 'Simulação com preço de entrada inválido. Nada foi alterado.' };
+  const net = b3NetTradeResult(asset, side, entry, exitPrice, contracts, pv);
+  const stop = b3Num(target.stop_loss);
+  const tp = b3Num(target.take_profit);
+  const hitStop = stop != null && (side === 'BUY' ? exitPrice <= stop : exitPrice >= stop);
+  const hitTarget = tp != null && (side === 'BUY' ? exitPrice >= tp : exitPrice <= tp);
+  const outcome = hitStop ? 'stop' : hitTarget ? 'target' : 'manual';
+  const detail = {
+    simulacaoPaper: true, ordemReal: false, id: target.id, symbol: target.symbol, asset, side, contracts,
+    entryPrice: entry, exitPrice, exitFillPrice: net.exitFillPrice, pontos: net.pontos,
+    brutoBrl: net.brutoBrl, emolumentosBrl: net.emolumentosBrl, irBrl: net.irBrl, liquidoBrl: net.liquidoBrl,
+    resultado: outcome,
+  };
+  if (dryRun) {
+    return {
+      out: cut({ ...detail, aviso: 'Modo simulação: nada foi gravado e nenhuma ordem foi enviada.' }),
+      action: { summary: describeAction('close_b3_paper_trade', a), ok: true, simulated: true },
+    };
+  }
+  const closedAt = new Date().toISOString();
+  const { data: updated, error: upErr } = await db.from('b3_paper_trades')
+    .update({
+      closed_at: closedAt, exit_price: exitPrice, result_points: net.pontos,
+      result_brl: net.liquidoBrl, outcome,
+      gross_brl: net.brutoBrl, fees_brl: net.emolumentosBrl, ir_brl: net.irBrl,
+    })
+    .eq('id', target.id).eq('user_id', userId).is('closed_at', null).select('id');
+  if (upErr) return { out: 'Não consegui encerrar a simulação paper agora (tente de novo).' };
+  if (!updated?.length) return { out: 'Simulação já encerrada ou não encontrada. Nada foi alterado.' };
+  return {
+    out: cut({
+      ...detail, encerrada: true, fechadaEm: closedAt,
+      aviso: 'Simulação paper encerrada na sua conta. Nenhuma ordem real foi enviada.',
+    }),
+    action: { summary: describeAction('close_b3_paper_trade', a), ok: true },
+  };
+}
+
+async function runB3Compare(db: any, a: any) {
+  const requested = a.symbol && isB3LikeSymbol(a.symbol)
+    ? [b3ActiveContract(String(a.symbol).toUpperCase().startsWith('WDO') ? 'WDO' : 'WIN', new Date()) ?? String(a.symbol).toUpperCase()]
+    : b3ActiveSymbols();
+  const limit = Math.min(Math.max(b3Num(a.limit) ?? 240, 60), 500);
+  const { data: candles, error } = await db.from('b3_candles_1m')
+    .select('symbol,bucket_start,open,high,low,close,trades')
+    .in('symbol', requested)
+    .order('bucket_start', { ascending: false })
+    .limit(limit * Math.max(1, requested.length) * 3);
+  if (error) return { out: 'Não consegui ler os candles B3 agora (tente de novo).' };
+  const strategies = ['pullback', 'breakout', 'cruzamento', 'reversao'] as const;
+  const comparacao = requested.map((s) => {
+    const rows = (candles ?? []).filter((c: any) => String(c.symbol) === s);
+    const results = strategies.map((strategy) => b3BacktestEntries(rows, s, { ...a, strategy }));
+    const ranking = [...results]
+      .sort((x, y) => y.liquidoBrl - x.liquidoBrl)
+      .map((r) => ({
+        estrategia: r.estrategia, entradas: r.entradas, taxaAcerto: r.taxaAcerto,
+        liquidoBrl: r.liquidoBrl, expectativaBrl: r.expectativaBrl, profitFactor: r.profitFactor,
+        drawdownMaxBrl: r.drawdownMaxBrl, diasPositivosPct: r.diasPositivosPct,
+        piorPerdaBrl: r.piorPerdaBrl, walkForward: r.walkForward, porHorario: r.porHorario,
+      }));
+    return { simbolo: s, velas: results[0]?.velas ?? 0, melhor: ranking[0]?.estrategia ?? null, ranking };
+  });
+  return {
+    out: cut({
+      fonte: 'candles reais de 1 min do Profit Pro RTD (b3_candles_1m)',
+      comparacao,
+      aviso: 'Comparação paper (sem ordens nem gravações) com slippage de 1 tick por lado, emolumentos B3 e IR day trade de 20%. Amostra curta não garante resultado futuro.',
     }),
   };
 }
@@ -582,7 +1002,7 @@ async function runB3Simulation(db: any, a: any) {
     out: cut({
       fonte: 'candles reais de 1 min do Profit Pro RTD (b3_candles_1m)',
       resultados,
-      aviso: 'Simulação paper, sem ordens nem gravações; sem corretagem/slippage/IR. Amostra curta não garante resultado futuro.',
+      aviso: 'Simulação paper, sem ordens nem gravações. Resultado líquido com slippage de 1 tick por lado, emolumentos B3 e IR day trade de 20%; travas de horário/calendário e cooldown pós-stop espelham o painel. Amostra curta não garante resultado futuro.',
     }),
   };
 }
@@ -605,8 +1025,10 @@ async function runB3PaperOpen(db: any, userId: string, a: any, dryRun: boolean):
     return { out: `SIMULAÇÃO NÃO LIBERADA: ${check.reason}\nNenhuma ordem foi enviada e nada foi gravado.` };
   }
   const p = check.preview;
+  const strategy = typeof a.strategy === 'string' ? a.strategy.trim().toLowerCase().slice(0, 40) : '';
   const detail = {
     simulacaoPaper: true, ordemReal: false, ...p,
+    estrategia: strategy || 'manual',
     regraRisco: '0,5% do capital por trade · stop máximo de 0,5% do preço · perda diária máxima de 2%',
   };
   if (dryRun) {
@@ -620,6 +1042,7 @@ async function runB3PaperOpen(db: any, userId: string, a: any, dryRun: boolean):
     entry_price: p.entryPrice, stop_loss: p.stopLoss, take_profit: p.takeProfit,
     confidence: p.confidence, contracts: p.contracts,
     opened_at: new Date().toISOString(), signal_at: String(quote?.quote_time ?? new Date().toISOString()),
+    strategy: strategy || null,
   });
   if (insErr) return { out: 'Não consegui registrar a simulação paper agora (tente de novo).' };
   return {
@@ -650,8 +1073,11 @@ const TOOLS = [
   fn('get_b3_signals', 'Lista os últimos sinais B3 (WIN/WDO) recebidos do TradingView; somente leitura', { limit: num }, []),
   fn('get_b3_paper_trades', 'Lista as simulações paper B3 do usuário e o resultado acumulado; somente leitura', { limit: num }, []),
   fn('simulate_b3_entries', 'Backtest paper de entradas em WIN/WDO sobre candles reais de 1 min do Profit Pro: taxa de acerto, erros/lacunas dos dados, pior perda, drawdown e kill switch; somente leitura, sem ordens nem gravações', { symbol: str, strategy: { type: 'string', enum: ['pullback', 'breakout', 'cruzamento', 'reversao'] }, stopPoints: num, rr: num, capital: num, limit: num }, []),
-  fn('open_b3_paper_trade', 'Abre uma simulação paper B3 (WIN/WDO) no b3_paper_trades do usuário, após confirmação explícita, com stop/alvo/risco validados; NUNCA envia ordem real', { symbol: str, side: { type: 'string', enum: ['BUY', 'SELL'] }, entry_price: num, stop_loss: num, take_profit: num, stop_points: num, rr: num, contracts: num, confidence: num, capital: num }, ['symbol', 'side']),
+  fn('open_b3_paper_trade', 'Abre uma simulação paper B3 (WIN/WDO) no b3_paper_trades do usuário, após confirmação explícita, com stop/alvo/risco validados; NUNCA envia ordem real', { symbol: str, side: { type: 'string', enum: ['BUY', 'SELL'] }, entry_price: num, stop_loss: num, take_profit: num, stop_points: num, rr: num, contracts: num, confidence: num, capital: num, strategy: { type: 'string', enum: ['pullback', 'breakout', 'cruzamento', 'reversao', 'manual'] } }, ['symbol', 'side']),
   fn('get_b3_news', 'Lista notícias recentes de mercado/B3 de fontes públicas (RSS: InfoMoney, Bora Investir/B3, Money Times, UOL, Folha, G1); somente leitura', { limit: num }, []),
+  fn('get_b3_paper_report', 'Relatório do paper B3 do usuário: curva de capital, PnL por ativo/estratégia/horário, resumo diário, expectância, profit factor, drawdown e % de dias positivos; filtros opcionais por ativo, resultado e período (YYYY-MM-DD); somente leitura', { asset: { type: 'string', enum: ['WIN', 'WDO', 'all'] }, outcome: { type: 'string', enum: ['target', 'stop', 'manual', 'all'] }, from: str, to: str, capital: num }, []),
+  fn('close_b3_paper_trade', 'Encerra uma simulação paper B3 aberta do usuário (por id ou símbolo; sem filtro usa a mais recente) com exit_price ou cotação RTD, aplicando slippage de 1 tick, emolumentos B3 e IR 20%; exige confirmação explícita; NUNCA envia ordem real', { id: str, symbol: str, exit_price: num }, []),
+  fn('compare_b3_strategies', 'Compara as 4 estratégias de backtest paper (pullback, breakout, cruzamento, reversao) nos candles reais de 1 min do Profit Pro, com custos/slippage/IR, expectância, profit factor, drawdown, % dias positivos, desempenho por horário e walk-forward; somente leitura, sem ordens nem gravações', { symbol: str, stopPoints: num, rr: num, capital: num, limit: num }, []),
   // New research tools
   fn('web_search', 'Pesquisa na web (notícias, artigos) baseada em uma query.', { query: str }, ['query']),
   fn('fetch_page', 'Recupera o texto puro de uma página web.', { url: str }, ['url']),
@@ -959,8 +1385,11 @@ async function runTool(
     case 'get_b3_market': return await runB3Market(db, a);
     case 'get_b3_signals': return await runB3Signals(db, a);
     case 'get_b3_paper_trades': return await runB3PaperTrades(db, userId, a);
+    case 'get_b3_paper_report': return await runB3PaperReport(db, userId, a);
     case 'simulate_b3_entries': return await runB3Simulation(db, a);
+    case 'compare_b3_strategies': return await runB3Compare(db, a);
     case 'open_b3_paper_trade': return await runB3PaperOpen(db, userId, a, ctx.dryRun);
+    case 'close_b3_paper_trade': return await runB3PaperClose(db, userId, a, ctx.dryRun);
     case 'get_b3_news': {
       const r = await fetchB3News({ limit: Math.min(Math.max(Number(a.limit) || 12, 1), 24) });
       if (!r.sources.length) return { out: 'Não consegui carregar as notícias agora (fontes públicas indisponíveis). Tente novamente em alguns minutos.' };
