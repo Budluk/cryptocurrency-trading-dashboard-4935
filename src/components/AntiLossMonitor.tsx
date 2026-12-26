@@ -268,8 +268,9 @@ export const AntiLossMonitor = ({ getBlockedStats, blockedCount, forceUnblock }:
               onClick={fetchStats}
               disabled={isLoading}
               className="h-7 w-7 p-0"
+              aria-label="Atualizar estatísticas do sistema anti-perdas"
             >
-              <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
+              <RefreshCw aria-hidden="true" className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
             </Button>
             <Badge variant={blockedCount > 0 ? "destructive" : "secondary"} className="text-xs">
               {blockedCount > 0 ? `${blockedCount} BLOQUEADOS` : 'ATIVO'}
@@ -387,7 +388,7 @@ export const AntiLossMonitor = ({ getBlockedStats, blockedCount, forceUnblock }:
                 <Badge 
                   key={item.symbol} 
                   variant="outline" 
-                  className="text-purple-400 border-purple-500/30 text-xs"
+                  className="border-primary/30 text-xs text-primary"
                 >
                   {item.symbol}: {item.losses}L @{item.avgVol}%
                 </Badge>

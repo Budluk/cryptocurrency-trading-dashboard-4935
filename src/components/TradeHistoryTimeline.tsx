@@ -87,17 +87,19 @@ export const TradeHistoryTimeline = memo(() => {
   };
 
   return (
-    <Card className="border-border/50">
+    <Card className="border-border/70 bg-card/60">
       <CardHeader className="pb-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <CardTitle className="text-lg flex items-center gap-2">
-            <Clock className="h-5 w-5 text-primary" />
+        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+          <CardTitle className="flex items-center gap-2.5 text-lg font-semibold">
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/20" aria-hidden="true">
+              <Clock className="h-5 w-5" />
+            </span>
             Histórico de Trades
           </CardTitle>
           
           <div className="flex items-center gap-2">
             <Select value={period} onValueChange={(v) => setPeriod(v as 'today' | '7d' | '30d')}>
-              <SelectTrigger className="w-24 h-8 text-xs">
+              <SelectTrigger aria-label="Período do histórico" className="w-24 h-8 text-xs">
                 <Calendar className="h-3 w-3 mr-1" />
                 <SelectValue />
               </SelectTrigger>
@@ -109,7 +111,7 @@ export const TradeHistoryTimeline = memo(() => {
             </Select>
 
             <Select value={filter} onValueChange={(v) => setFilter(v as 'all' | 'wins' | 'losses')}>
-              <SelectTrigger className="w-24 h-8 text-xs">
+              <SelectTrigger aria-label="Filtrar histórico" className="w-24 h-8 text-xs">
                 <Filter className="h-3 w-3 mr-1" />
                 <SelectValue />
               </SelectTrigger>
@@ -143,9 +145,11 @@ export const TradeHistoryTimeline = memo(() => {
 
       <CardContent>
         {filteredTrades.length === 0 ? (
-          <div className="text-center py-8 text-muted-foreground">
-            <Clock className="h-8 w-8 mx-auto mb-2 opacity-50" />
-            <p>Nenhum trade encontrado</p>
+          <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border/80 bg-background/30 px-4 py-8 text-center text-muted-foreground">
+            <span className="grid h-10 w-10 place-items-center rounded-full bg-secondary" aria-hidden="true">
+              <Clock className="h-5 w-5" />
+            </span>
+            <p className="text-sm">Nenhum trade encontrado</p>
           </div>
         ) : (
           <ScrollArea className="h-[400px] pr-3">

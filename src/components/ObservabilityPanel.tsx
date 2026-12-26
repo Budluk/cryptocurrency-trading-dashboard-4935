@@ -47,13 +47,11 @@ const missingTable = (error: { code?: string; message?: string } | null) =>
 function Metric({ label, value, hint, tone = "default" }: { label: string; value: string | number; hint?: string; tone?: "default" | "good" | "bad" }) {
   const color = tone === "good" ? "text-success" : tone === "bad" ? "text-destructive" : "text-foreground";
   return (
-    <Card className="bg-card/60">
-      <CardHeader className="pb-2"><CardDescription className="text-xs">{label}</CardDescription></CardHeader>
-      <CardContent>
-        <div className={`text-2xl font-bold ${color}`}>{value}</div>
-        {hint && <p className="text-[11px] text-muted-foreground mt-1">{hint}</p>}
-      </CardContent>
-    </Card>
+    <div className="rounded-xl border border-border/70 bg-background/40 p-3.5">
+      <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{label}</div>
+      <div className={`mt-1.5 font-mono text-2xl font-semibold tabular-nums ${color}`}>{value}</div>
+      {hint && <p className="mt-1 text-[11px] text-muted-foreground">{hint}</p>}
+    </div>
   );
 }
 
@@ -236,13 +234,18 @@ export function ObservabilityPanel() {
     || agentState.isError || agentRoutine.isError || agentTrades.isError || riskStatus.isError;
 
   return (
-    <Card className="bg-card/60 border-border/50">
-      <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0">
-        <div>
-          <CardTitle className="flex items-center gap-2 text-lg"><Activity className="h-5 w-5 text-primary" /> Observabilidade</CardTitle>
-          <CardDescription className="text-xs">Saúde dos serviços, erros, decisões da IA e auditoria — atualização automática a cada 30s.</CardDescription>
+    <Card className="border-border/70 bg-card/60">
+      <CardHeader className="flex flex-col items-start justify-between gap-3 space-y-0 sm:flex-row sm:items-center">
+        <div className="flex items-start gap-3">
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/20" aria-hidden="true">
+            <Activity className="h-5 w-5" />
+          </span>
+          <div>
+            <CardTitle className="flex items-center gap-2 text-lg font-semibold sm:text-xl">Observabilidade</CardTitle>
+            <CardDescription className="mt-0.5 text-xs">Saúde dos serviços, erros, decisões da IA e auditoria — atualização automática a cada 30s.</CardDescription>
+          </div>
         </div>
-        <div className="flex gap-2">
+        <div className="flex shrink-0 gap-2">
           <Button variant="outline" size="sm" onClick={checkApi} disabled={checking}>
             {checking ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Server className="h-4 w-4" />} Verificar API
           </Button>

@@ -364,7 +364,7 @@ export const B3LiveCharts = () => {
             className="h-7 shrink-0"
             disabled={bridgeChecking}
             onClick={testReconnect}
-            aria-label="Testar reconexão com o bridge do Profit Pro"
+            title="Testar reconexão com o bridge do Profit Pro"
           >
             <RefreshCw aria-hidden="true" className={`mr-1.5 h-3.5 w-3.5 ${bridgeChecking ? 'animate-spin' : ''}`} />
             {bridgeChecking ? 'Testando…' : 'Testar reconexão'}
@@ -400,7 +400,7 @@ export const B3LiveCharts = () => {
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-primary"
-                    aria-label={`Abrir ${info.name} no TradingView`}
+                    aria-label={`Abrir no TradingView (${info.name})`}
                   >
                     Abrir no TradingView
                     <ExternalLink aria-hidden="true" className="h-3 w-3" />
@@ -492,7 +492,7 @@ export const B3LiveCharts = () => {
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-primary"
-                    aria-label={`Abrir ${info.name} no TradingView`}
+                    aria-label={`Abrir no TradingView (${info.name})`}
                   >
                     Abrir no TradingView
                     <ExternalLink aria-hidden="true" className="h-3 w-3" />

@@ -2196,9 +2196,30 @@ export const MultiAssetTrader = () => {
     <div className="space-y-4">
       <div className="robot-controls">
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-          <div><h2 className="text-xl font-semibold">Robô de trading</h2><p className="mt-1 text-sm text-muted-foreground">{isRunning ? 'Em operação' : 'Parado'} · {cycleCount} ciclos</p></div>
+          <div className="flex items-center gap-3">
+            <span className="relative grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/20" aria-hidden="true">
+              <Brain className="h-5 w-5" />
+              {isRunning && <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-success ring-2 ring-card" />}
+            </span>
+            <div>
+              <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">Robô de trading</h2>
+              <p className="mt-0.5 flex items-center gap-2 text-sm text-muted-foreground">
+                <span className={`inline-flex items-center gap-1.5 ${isRunning ? 'text-success' : ''}`}>
+                  <span className={`h-1.5 w-1.5 rounded-full ${isRunning ? 'bg-success' : 'bg-muted-foreground/60'}`} aria-hidden="true" />
+                  {isRunning ? 'Em operação' : 'Parado'}
+                </span>
+                <span aria-hidden="true" className="text-border">·</span>
+                <span>{cycleCount} ciclos</span>
+              </p>
+            </div>
+          </div>
           <div className="flex items-center gap-2">
-            <Badge variant={isDemoMode || isTestnet ? "outline" : "destructive"}>{isDemoMode ? 'Demo (paper)' : isTestnet ? 'Testnet' : 'Conta real'}</Badge>
+            <Badge
+              variant={isDemoMode || isTestnet ? "outline" : "destructive"}
+              className={isDemoMode ? "border-primary/40 bg-primary/10 text-primary" : isTestnet ? "border-accent/40 bg-accent/10 text-accent" : undefined}
+            >
+              {isDemoMode ? 'Demo (paper)' : isTestnet ? 'Testnet' : 'Conta real'}
+            </Badge>
             <Button
               variant="outline"
               size="icon"
@@ -2213,56 +2234,65 @@ export const MultiAssetTrader = () => {
         </div>
 
         {/* Status Cards */}
-        <div className="grid grid-cols-3 gap-2 sm:gap-4 mb-6">
-          <div className="p-4 bg-background/50">
-            <div className="flex items-center gap-2 mb-1">
-              <TrendingUp className="h-4 w-4 text-primary" />
-              <span className="text-xs text-muted-foreground">Alavancagem</span>
+        <div className="mb-6 grid grid-cols-3 gap-2 sm:gap-3">
+          <div className="rounded-xl border border-border/80 bg-card/50 p-3 sm:p-4">
+            <div className="mb-2 flex items-center gap-2 text-[10px] font-medium uppercase tracking-wider text-muted-foreground sm:text-xs">
+              <span className="hidden h-6 w-6 shrink-0 place-items-center rounded-md bg-primary/10 text-primary sm:grid" aria-hidden="true">
+                <TrendingUp className="h-3.5 w-3.5" />
+              </span>
+              Alavancagem
             </div>
-            <div className="text-xl font-bold">{getLeverageForBalance(currentBalance, historicalWinRate)}x</div>
-            <div className="text-xs text-muted-foreground">Win: {historicalWinRate.toFixed(0)}%</div>
+            <div className="font-mono text-xl font-semibold tabular-nums sm:text-2xl">{getLeverageForBalance(currentBalance, historicalWinRate)}x</div>
+            <div className="text-[11px] text-muted-foreground sm:text-xs">Win: {historicalWinRate.toFixed(0)}%</div>
           </div>
 
-          <div className="p-4 bg-background/50">
-            <div className="flex items-center gap-2 mb-1">
-              <Zap className="h-4 w-4 text-warning" />
-              <span className="text-xs text-muted-foreground">Posições</span>
+          <div className="rounded-xl border border-border/80 bg-card/50 p-3 sm:p-4">
+            <div className="mb-2 flex items-center gap-2 text-[10px] font-medium uppercase tracking-wider text-muted-foreground sm:text-xs">
+              <span className="hidden h-6 w-6 shrink-0 place-items-center rounded-md bg-warning/10 text-warning sm:grid" aria-hidden="true">
+                <Zap className="h-3.5 w-3.5" />
+              </span>
+              Posições
             </div>
-            <div className="text-xl font-bold">{openPositionsCount}/{maxOpenPositions}</div>
-            <div className="text-xs text-muted-foreground">{activeTrades.length} total</div>
+            <div className="font-mono text-xl font-semibold tabular-nums sm:text-2xl">{openPositionsCount}/{maxOpenPositions}</div>
+            <div className="text-[11px] text-muted-foreground sm:text-xs">{activeTrades.length} total</div>
           </div>
 
-          <div className="p-4 bg-background/50">
-            <div className="flex items-center gap-2 mb-1">
-              <Target className="h-4 w-4 text-success" />
-              <span className="text-xs text-muted-foreground">Proteção</span>
+          <div className="rounded-xl border border-border/80 bg-card/50 p-3 sm:p-4">
+            <div className="mb-2 flex items-center gap-2 text-[10px] font-medium uppercase tracking-wider text-muted-foreground sm:text-xs">
+              <span className="hidden h-6 w-6 shrink-0 place-items-center rounded-md bg-success/10 text-success sm:grid" aria-hidden="true">
+                <Target className="h-3.5 w-3.5" />
+              </span>
+              Proteção
             </div>
-            <div className="text-xl font-bold">{consecutiveLosses}/{MAX_CONSECUTIVE_LOSSES}</div>
-            <div className="text-xs text-muted-foreground">Perdas seguidas</div>
+            <div className="font-mono text-xl font-semibold tabular-nums sm:text-2xl">{consecutiveLosses}/{MAX_CONSECUTIVE_LOSSES}</div>
+            <div className="text-[11px] text-muted-foreground sm:text-xs">Perdas seguidas</div>
           </div>
         </div>
 
         {/* Mode Toggle */}
         <div className="space-y-3 mb-4">
           {/* Demo Mode - NOVO */}
-          <div className={`flex items-center justify-between p-4 rounded-lg border transition-all ${
-            isDemoMode 
-              ? 'bg-secondary/40 border-primary shadow-lg shadow-primary/20' 
-              : 'bg-primary/10 border-primary/20'
+          <div className={`flex items-center justify-between gap-3 rounded-xl border p-4 transition-all ${
+            isDemoMode
+              ? 'border-primary/35 bg-primary/[0.06] shadow-[inset_0_1px_0_hsl(0_0%_100%/0.04)]'
+              : 'border-border/80 bg-card/50'
           }`}>
-            <div>
-              <Label className="text-sm font-medium flex items-center gap-2">
-                <FlaskConical className={`h-4 w-4 ${isDemoMode ? 'text-primary' : 'text-primary/60'}`} />
+            <div className="min-w-0">
+              <Label className="flex items-center gap-2 text-sm font-semibold">
+                <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-lg ${isDemoMode ? 'bg-primary/15 text-primary' : 'bg-secondary text-muted-foreground'}`} aria-hidden="true">
+                  <FlaskConical className="h-4 w-4" />
+                </span>
                 Modo Demo (paper)
               </Label>
-              <p className="text-xs text-muted-foreground">
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
                 {isDemoMode
                   ? `Saldo virtual: $${demoBalance.toFixed(2)} | PnL: $${demoPnL.toFixed(2)} | Posições: ${demoPositionsCount}/10 · sem ordens reais`
                   : 'Simular sem dinheiro real'}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               <Switch 
+                aria-label="Modo Demo (paper)"
                 checked={isDemoMode} 
                 title={isRunning ? 'Pare o robô para trocar de modo' : undefined}
                 onCheckedChange={changeDemoMode}
@@ -2284,14 +2314,14 @@ export const MultiAssetTrader = () => {
 
           {/* Real/Testnet Toggle - desabilitado no modo demo */}
           {!isDemoMode && (
-            <div className="flex flex-wrap gap-3 items-center justify-between p-4 bg-warning/10 border border-warning/20 rounded-lg">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/25 bg-warning/[0.07] p-4">
               <div>
                 <Label className="text-sm font-medium">Modo de operação</Label>
                 <p className="text-xs text-muted-foreground">{isTestnet ? 'Testnet' : '⚠️ REAL'}</p>
               </div>
               <div className="flex items-center gap-2">
                 <Label className="text-xs">Testnet</Label>
-                <Switch checked={!isTestnet} onCheckedChange={(checked) => { setIsTestnet(!checked); setIsRunning(false); }} disabled={isRunning} />
+                <Switch aria-label="Modo de operação real" checked={!isTestnet} onCheckedChange={(checked) => { setIsTestnet(!checked); setIsRunning(false); }} disabled={isRunning} />
                 <Label className="text-xs">Real</Label>
               </div>
             </div>
@@ -2345,25 +2375,32 @@ export const MultiAssetTrader = () => {
           <summary>Limites e gestão de risco<span className="ml-auto text-muted-foreground">+</span></summary>
           <div className="space-y-4 py-4">
         {/* Proteções */}
-        <div className="grid grid-cols-1 gap-3 mb-4">
-          <div className="p-3 bg-primary/10 border border-primary/20 rounded-lg">
-            <div className="text-xs font-medium mb-1">📊 Posições Max</div>
+        <div className="mb-4 grid grid-cols-1 gap-3">
+          <div className="rounded-xl border border-border/80 bg-card/50 p-3">
+            <div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
+              <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-primary/10 text-primary" aria-hidden="true">
+                <Target className="h-3.5 w-3.5" />
+              </span>
+              <span>Posições Max</span>
+            </div>
             <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" className="h-6 w-6 p-0" onClick={() => setMaxOpenPositions(Math.max(1, maxOpenPositions - 1))} disabled={isRunning}>-</Button>
-              <span className="text-sm font-bold">{maxOpenPositions}</span>
-              <Button variant="outline" size="sm" className="h-6 w-6 p-0" onClick={() => setMaxOpenPositions(Math.min(200, maxOpenPositions + 1))} disabled={isRunning}>+</Button>
+              <Button variant="outline" size="sm" className="h-7 w-7 p-0" aria-label="Diminuir posições máximas" onClick={() => setMaxOpenPositions(Math.max(1, maxOpenPositions - 1))} disabled={isRunning}>-</Button>
+              <span className="min-w-8 text-center font-mono text-sm font-bold tabular-nums">{maxOpenPositions}</span>
+              <Button variant="outline" size="sm" className="h-7 w-7 p-0" aria-label="Aumentar posições máximas" onClick={() => setMaxOpenPositions(Math.min(200, maxOpenPositions + 1))} disabled={isRunning}>+</Button>
             </div>
           </div>
         </div>
 
         {/* Margem */}
-        <div className={`p-4 mb-4 ${isDemoMode ? 'bg-secondary/40 border-primary/20' : 'bg-secondary/40 border-accent/20'}`}>
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+        <div className={`mb-4 rounded-xl border p-4 ${isDemoMode ? 'border-primary/25 bg-primary/[0.05]' : 'border-accent/25 bg-accent/[0.05]'}`}>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              {isDemoMode ? <FlaskConical className="h-5 w-5 text-primary" /> : <DollarSign className="h-5 w-5 text-accent" />}
-              <span className="text-sm font-medium">{isDemoMode ? 'Conta Demo' : 'Gerenciamento de Margem'}</span>
+              <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${isDemoMode ? 'bg-primary/10 text-primary' : 'bg-accent/10 text-accent'}`} aria-hidden="true">
+                {isDemoMode ? <FlaskConical className="h-4 w-4" /> : <DollarSign className="h-4 w-4" />}
+              </span>
+              <span className="text-sm font-semibold">{isDemoMode ? 'Conta Demo' : 'Gerenciamento de Margem'}</span>
             </div>
-            <Badge variant="outline" className={isDemoMode ? "text-primary border-primary" : "text-accent border-accent"}>
+            <Badge variant="outline" className={isDemoMode ? "border-primary/40 bg-primary/10 text-primary" : "border-accent/40 bg-accent/10 text-accent"}>
               {isDemoMode ? `${demoPositionsCount}/10` : `${openPositionsCount}/${maxOpenPositions}`}
             </Badge>
           </div>
@@ -2391,7 +2428,7 @@ export const MultiAssetTrader = () => {
                 </div>
               </>
             )}
-            <Progress value={(isDemoMode ? demoPositionsCount / 10 : openPositionsCount / maxOpenPositions) * 100} className="h-2 mt-2" />
+            <Progress aria-label="Ocupação das posições" value={(isDemoMode ? demoPositionsCount / 10 : openPositionsCount / maxOpenPositions) * 100} className="h-2 mt-2" />
             {isDemoMode && demoPositions.length > 0 && (
               <div className="space-y-1 pt-2">
                 {demoPositions.map(position => (
@@ -2421,11 +2458,14 @@ export const MultiAssetTrader = () => {
           <summary>Aprendizado e estratégia<span className="ml-auto text-muted-foreground">+</span></summary>
           <div className="space-y-4 py-4">
         {/* ML Card */}
-        <div className="p-4 bg-secondary/40 border-accent/20 mb-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+        <div className="mb-4 rounded-xl border border-accent/20 bg-accent/[0.04] p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h4 className="text-sm font-semibold flex items-center gap-2">
-                🧠 ML Adaptativo
+              <h4 className="flex items-center gap-2 text-sm font-semibold">
+                <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-accent/10 text-accent" aria-hidden="true">
+                  <Brain className="h-4 w-4" />
+                </span>
+                <span>ML Adaptativo</span>
                 {mlConfig?.is_enabled && <Badge variant="default" className="text-xs">ATIVO</Badge>}
               </h4>
               <p className="text-xs text-muted-foreground mt-1">
@@ -2470,11 +2510,11 @@ export const MultiAssetTrader = () => {
           
           {mlConfig?.is_enabled && (
             <>
-              <div className="grid grid-cols-4 gap-2 text-xs mb-3">
-                <div className="p-2 bg-background/50 rounded border"><div className="text-muted-foreground">Lev</div><div className="font-bold text-accent">{mlConfig.recommended_leverage}x</div></div>
-                <div className="p-2 bg-background/50 rounded border"><div className="text-muted-foreground">SL</div><div className="font-bold text-destructive">{mlConfig.recommended_stop_loss_pct?.toFixed(2)}%</div></div>
-                <div className="p-2 bg-background/50 rounded border"><div className="text-muted-foreground">TP</div><div className="font-bold text-success">{mlConfig.recommended_take_profit_pct?.toFixed(2)}%</div></div>
-                <div className="p-2 bg-background/50 rounded border"><div className="text-muted-foreground">Conf</div><div className="font-bold text-warning">{mlConfig.confidence_score?.toFixed(0)}%</div></div>
+              <div className="mb-3 grid grid-cols-4 gap-2 text-xs">
+                <div className="rounded-lg border border-border/70 bg-background/40 p-2 text-center"><div className="text-[10px] uppercase tracking-wider text-muted-foreground">Lev</div><div className="font-mono font-bold tabular-nums text-accent">{mlConfig.recommended_leverage}x</div></div>
+                <div className="rounded-lg border border-border/70 bg-background/40 p-2 text-center"><div className="text-[10px] uppercase tracking-wider text-muted-foreground">SL</div><div className="font-mono font-bold tabular-nums text-destructive">{mlConfig.recommended_stop_loss_pct?.toFixed(2)}%</div></div>
+                <div className="rounded-lg border border-border/70 bg-background/40 p-2 text-center"><div className="text-[10px] uppercase tracking-wider text-muted-foreground">TP</div><div className="font-mono font-bold tabular-nums text-success">{mlConfig.recommended_take_profit_pct?.toFixed(2)}%</div></div>
+                <div className="rounded-lg border border-border/70 bg-background/40 p-2 text-center"><div className="text-[10px] uppercase tracking-wider text-muted-foreground">Conf</div><div className="font-mono font-bold tabular-nums text-warning">{mlConfig.confidence_score?.toFixed(0)}%</div></div>
               </div>
               
               {/* Alertas críticos do ML */}
@@ -2499,45 +2539,49 @@ export const MultiAssetTrader = () => {
         </div>
 
         {/* Gestão de Saídas */}
-        <div className="p-4 bg-secondary/40 border-primary/20 mb-4">
-          <div className="flex items-center gap-2 mb-3">
-            <Brain className="h-5 w-5 text-primary" />
-            <span className="text-sm font-medium">Gestão de Saídas</span>
+        <div className="mb-4 rounded-xl border border-primary/20 bg-primary/[0.04] p-4">
+          <div className="mb-3 flex items-center gap-2">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary" aria-hidden="true">
+              <Brain className="h-4 w-4" />
+            </span>
+            <span className="text-sm font-semibold">Gestão de Saídas</span>
           </div>
           
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="flex items-center justify-between p-2 bg-background/50 rounded-lg">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-background/40 p-2.5">
               <div><Label className="text-xs font-medium">Smart Exit (ML)</Label></div>
-              <Switch checked={smartExitEnabled} onCheckedChange={setSmartExitEnabled} disabled={isRunning} />
+              <Switch aria-label="Smart Exit (ML)" checked={smartExitEnabled} onCheckedChange={setSmartExitEnabled} disabled={isRunning} />
             </div>
             
-            <div className="flex items-center justify-between p-2 bg-background/50 rounded-lg">
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-background/40 p-2.5">
               <div><Label className="text-xs font-medium">Saídas Parciais</Label></div>
-              <Switch checked={partialExitEnabled} onCheckedChange={setPartialExitEnabled} disabled={isRunning} />
+              <Switch aria-label="Saídas Parciais" checked={partialExitEnabled} onCheckedChange={setPartialExitEnabled} disabled={isRunning} />
             </div>
             
-            <div className="flex items-center justify-between p-2 bg-background/50 rounded-lg">
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-background/40 p-2.5">
               <div><Label className="text-xs font-medium">ML nas Decisões</Label></div>
-              <Switch checked={mlDecisionsEnabled} onCheckedChange={setMlDecisionsEnabled} disabled={isRunning} />
+              <Switch aria-label="ML nas Decisões" checked={mlDecisionsEnabled} onCheckedChange={setMlDecisionsEnabled} disabled={isRunning} />
             </div>
             
-            <div className="flex items-center justify-between p-2 bg-background/50 rounded-lg">
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-background/40 p-2.5">
               <div><Label className="text-xs font-medium">Trailing Stop</Label></div>
-              <Switch checked={trailingStopEnabled} onCheckedChange={setTrailingStopEnabled} disabled={isRunning} />
+              <Switch aria-label="Trailing Stop" checked={trailingStopEnabled} onCheckedChange={setTrailingStopEnabled} disabled={isRunning} />
             </div>
           </div>
         </div>
 
         {/* 🎯 Sistema de Ordens Armadas S/R */}
-        <div className={`p-4 mb-4 transition-all duration-300 ${
-          armedOrders.filter(o => o.status === 'armed').length > 0 
-            ? 'bg-secondary/40 border-warning shadow-lg shadow-warning/20' 
-            : 'bg-secondary/40 border-warning/20'
+        <div className={`mb-4 rounded-xl border p-4 transition-all duration-300 ${
+          armedOrders.filter(o => o.status === 'armed').length > 0
+            ? 'border-warning/60 bg-warning/[0.06] shadow-lg shadow-warning/10'
+            : 'border-warning/20 bg-warning/[0.03]'
         }`}>
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <Crosshair className={`h-5 w-5 ${armedOrders.filter(o => o.status === 'armed').length > 0 ? 'text-warning animate-spin' : 'text-warning'}`} style={{ animationDuration: '3s' }} />
-              <span className="text-sm font-medium">Ordens Armadas S/R</span>
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-warning/10 text-warning" aria-hidden="true">
+                <Crosshair className={`h-4 w-4 ${armedOrders.filter(o => o.status === 'armed').length > 0 ? 'animate-spin' : ''}`} style={{ animationDuration: '3s' }} />
+              </span>
+              <span className="text-sm font-semibold">Ordens Armadas S/R</span>
               {armedOrders.filter(o => o.status === 'armed').length > 0 ? (
                 <Badge className="bg-warning text-primary-foreground font-bold text-xs px-2 py-1">
                   🎯 {armedOrders.filter(o => o.status === 'armed').length} ARMADA{armedOrders.filter(o => o.status === 'armed').length > 1 ? 'S' : ''}
@@ -2546,7 +2590,7 @@ export const MultiAssetTrader = () => {
                 <Badge variant="outline" className="text-[10px] text-warning">$0.20+ min</Badge>
               )}
             </div>
-            <Switch checked={armedModeEnabled} onCheckedChange={setArmedModeEnabled} disabled={isRunning || isDemoMode} />
+            <Switch aria-label="Ordens Armadas S/R" checked={armedModeEnabled} onCheckedChange={setArmedModeEnabled} disabled={isRunning || isDemoMode} />
           </div>
           
           {armedModeEnabled && (
@@ -2611,41 +2655,43 @@ export const MultiAssetTrader = () => {
         </div>
 
         {/* 🤖 AI Trading Intelligence */}
-        <div className="p-4 bg-secondary/40 border-accent/20 mb-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+        <div className="mb-4 rounded-xl border border-accent/20 bg-accent/[0.04] p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <Sparkles className="h-5 w-5 text-accent" />
-              <span className="text-sm font-medium">AI Trading Intelligence</span>
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-accent/10 text-accent" aria-hidden="true">
+                <Sparkles className="h-4 w-4" />
+              </span>
+              <span className="text-sm font-semibold">AI Trading Intelligence</span>
               {lastTrainingTime && (
                 <Badge variant="outline" className="text-[10px] text-accent">
                   Treinado {new Date(lastTrainingTime).toLocaleTimeString()}
                 </Badge>
               )}
             </div>
-            <Switch checked={aiIntelligenceEnabled} onCheckedChange={setAiIntelligenceEnabled} disabled={isRunning} />
+            <Switch aria-label="AI Trading Intelligence" checked={aiIntelligenceEnabled} onCheckedChange={setAiIntelligenceEnabled} disabled={isRunning} />
           </div>
           
           {aiIntelligenceEnabled && (
             <>
-              <div className="grid grid-cols-3 gap-2 mb-3">
+              <div className="mb-3 grid grid-cols-3 gap-2">
                 {/* Padrões */}
-                <div className="p-2 bg-background/50 rounded border text-center">
+                <div className="rounded-lg border border-border/70 bg-background/40 p-2 text-center">
                   <div className="text-[10px] text-muted-foreground">Win Rate</div>
-                  <div className="font-bold text-success">{aiPatterns?.winRate?.toFixed(1) || '--'}%</div>
+                  <div className="font-mono font-bold tabular-nums text-success">{aiPatterns?.winRate?.toFixed(1) || '--'}%</div>
                 </div>
                 
                 {/* Baleias */}
-                <div className="p-2 bg-background/50 rounded border text-center">
+                <div className="min-w-0 rounded-lg border border-border/70 bg-background/40 p-2 text-center">
                   <div className="text-[10px] text-muted-foreground">Baleias</div>
-                  <div className={`font-bold ${whaleAnalysis?.whaleDirection === 'BULLISH' ? 'text-success' : whaleAnalysis?.whaleDirection === 'BEARISH' ? 'text-destructive' : 'text-warning'}`}>
+                  <div className={`truncate text-sm font-bold ${whaleAnalysis?.whaleDirection === 'BULLISH' ? 'text-success' : whaleAnalysis?.whaleDirection === 'BEARISH' ? 'text-destructive' : 'text-warning'}`}>
                     {whaleAnalysis?.whaleDirection || '--'}
                   </div>
                 </div>
                 
                 {/* Sentimento */}
-                <div className="p-2 bg-background/50 rounded border text-center">
+                <div className="min-w-0 rounded-lg border border-border/70 bg-background/40 p-2 text-center">
                   <div className="text-[10px] text-muted-foreground">Sentimento</div>
-                  <div className={`font-bold ${sentimentAnalysis?.sentiment === 'BULLISH' ? 'text-success' : sentimentAnalysis?.sentiment === 'BEARISH' ? 'text-destructive' : 'text-warning'}`}>
+                  <div className={`truncate text-sm font-bold ${sentimentAnalysis?.sentiment === 'BULLISH' ? 'text-success' : sentimentAnalysis?.sentiment === 'BEARISH' ? 'text-destructive' : 'text-warning'}`}>
                     {sentimentAnalysis?.sentiment || '--'}
                   </div>
                 </div>
@@ -2686,11 +2732,11 @@ export const MultiAssetTrader = () => {
 
         {/* 😱 Market Intelligence (Fear & Greed, Events, Whales) */}
         {aiIntelligenceEnabled && (
-          <div className="p-4 bg-secondary/40 border-warning/20 mb-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <div className="mb-4 rounded-xl border border-warning/20 bg-warning/[0.03] p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <span className="text-lg">😱</span>
-                <span className="text-sm font-medium">Market Intelligence</span>
+                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-warning/10 text-lg" aria-hidden="true">😱</span>
+                <span className="text-sm font-semibold">Market Intelligence</span>
                 {intelLastUpdate && (
                   <Badge variant="outline" className="text-[10px] text-warning">
                     {new Date(intelLastUpdate).toLocaleTimeString()}
@@ -2757,24 +2803,29 @@ export const MultiAssetTrader = () => {
         )}
 
         {/* Opções Avançadas */}
-        <div className="p-4 bg-background/50 mb-4">
-          <div className="text-sm font-medium mb-3">⚙️ Opções Avançadas</div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-            <div className="flex items-center justify-between p-2 bg-background/50 rounded-lg">
+        <div className="mb-4 rounded-xl border border-border/80 bg-card/50 p-4">
+          <div className="mb-3 flex items-center gap-2 text-sm font-semibold">
+            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-secondary text-muted-foreground" aria-hidden="true">
+              <ShieldAlert className="h-4 w-4" />
+            </span>
+            <span>Opções Avançadas</span>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-background/40 p-2.5">
               <Label className="text-xs">Pyramiding</Label>
-              <Switch checked={scaleInOutEnabled} onCheckedChange={setScaleInOutEnabled} disabled={isRunning} />
+              <Switch aria-label="Pyramiding" checked={scaleInOutEnabled} onCheckedChange={setScaleInOutEnabled} disabled={isRunning} />
             </div>
-            <div className="flex items-center justify-between p-2 bg-background/50 rounded-lg">
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-background/40 p-2.5">
               <Label className="text-xs">Martingale</Label>
-              <Switch checked={martingaleEnabled} onCheckedChange={setMartingaleEnabled} disabled={isRunning} />
+              <Switch aria-label="Martingale" checked={martingaleEnabled} onCheckedChange={setMartingaleEnabled} disabled={isRunning} />
             </div>
-            <div className="flex items-center justify-between p-2 bg-background/50 rounded-lg">
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-background/40 p-2.5">
               <Label className="text-xs">Hedge</Label>
-              <Switch checked={hedgeEnabled} onCheckedChange={setHedgeEnabled} disabled={isRunning} />
+              <Switch aria-label="Hedge" checked={hedgeEnabled} onCheckedChange={setHedgeEnabled} disabled={isRunning} />
             </div>
-            <div className="flex items-center justify-between p-2 bg-background/50 rounded-lg">
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-background/40 p-2.5">
               <Label className="text-xs">Lev. Dinâmica</Label>
-              <Switch checked={dynamicLeverageEnabled} onCheckedChange={setDynamicLeverageEnabled} disabled={isRunning} />
+              <Switch aria-label="Lev. Dinâmica" checked={dynamicLeverageEnabled} onCheckedChange={setDynamicLeverageEnabled} disabled={isRunning} />
             </div>
           </div>
         </div>
@@ -2806,11 +2857,11 @@ export const MultiAssetTrader = () => {
         </details>
         {/* Recent Trades */}
         {activeTrades.length > 0 && (
-          <div className="p-4 bg-background/50">
-            <div className="text-sm font-medium mb-2">📊 Trades Recentes</div>
-            <div className="space-y-1 max-h-32 overflow-y-auto">
+          <div className="rounded-xl border border-border/80 bg-card/50 p-4">
+            <div className="mb-2 text-sm font-semibold">📊 Trades Recentes</div>
+            <div className="max-h-32 space-y-1 overflow-y-auto">
               {activeTrades.slice(-5).reverse().map((trade, i) => (
-                <div key={i} className="flex justify-between items-center text-xs p-2 bg-background/50 rounded">
+                <div key={i} className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-background/40 p-2 text-xs">
                   <span className="font-medium">{trade.symbol}</span>
                   <Badge variant={trade.action === 'BUY' ? 'default' : 'destructive'} className="text-[10px]">{trade.action}</Badge>
                   <span>{trade.leverage}x</span>

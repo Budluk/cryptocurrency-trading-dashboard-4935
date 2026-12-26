@@ -201,10 +201,15 @@ export function TradingChat() {
         {apiAlert && <span className="absolute right-0.5 top-0.5 h-3.5 w-3.5 rounded-full border-2 border-card bg-destructive" />}
       </Button>
       <Sheet open={open} onOpenChange={setOpen}>
-        <SheetContent className="w-full sm:max-w-md flex flex-col p-0 gap-0">
-          <SheetHeader className="px-4 py-3 border-b border-border/50 flex-row items-center justify-between space-y-0">
-            <SheetTitle className="flex items-center gap-2"><Bot className="h-5 w-5 text-primary" /> Assistente de Trading</SheetTitle>
-            <Button variant="ghost" size="icon" onClick={clear} aria-label="Limpar histórico" className="mr-6"><Trash2 className="h-4 w-4" /></Button>
+        <SheetContent className="flex w-full flex-col gap-0 border-border/70 bg-card/95 p-0 backdrop-blur-xl sm:max-w-md">
+          <SheetHeader className="flex-row items-center justify-between space-y-0 border-b border-border/60 bg-background/30 px-4 py-3.5">
+            <SheetTitle className="flex items-center gap-2.5 text-base font-semibold">
+              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/20" aria-hidden="true">
+                <Bot className="h-5 w-5" />
+              </span>
+              Assistente de Trading
+            </SheetTitle>
+            <Button variant="ghost" size="icon" onClick={clear} aria-label="Limpar histórico" className="mr-6 text-muted-foreground hover:text-destructive"><Trash2 className="h-4 w-4" /></Button>
           </SheetHeader>
           <div className="mx-4 mt-3 space-y-2">
             <Button variant="outline" size="sm" onClick={testAI} disabled={diagnosticBusy || busy}>
@@ -224,9 +229,14 @@ export function TradingChat() {
           <ScrollArea className="flex-1 px-4">
             <div className="py-4 space-y-3">
               {msgs.length === 0 && !busy && (
-                <p className="text-sm text-muted-foreground text-center py-8">
-                  Pergunte sobre posições ou estratégia. Cole um link do GitHub, um vídeo do YouTube, um artigo ou anexe arquivos de texto/código: eu leio antes de responder e cito as fontes. Nesse modo de pesquisa nenhuma ordem é executada. No chat normal, toda ordem exige sua confirmação, stop obrigatório (máx. 0,5%) e alavancagem até 8x. Ative o modo simulação para testar sem executar nem salvar.
-                </p>
+                <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-border/80 bg-background/30 px-4 py-7 text-center">
+                  <span className="grid h-11 w-11 place-items-center rounded-full bg-primary/10 text-primary ring-1 ring-primary/20" aria-hidden="true">
+                    <MessageSquare className="h-5 w-5" />
+                  </span>
+                  <p className="text-sm leading-relaxed text-muted-foreground">
+                    Pergunte sobre posições ou estratégia. Cole um link do GitHub, um vídeo do YouTube, um artigo ou anexe arquivos de texto/código: eu leio antes de responder e cito as fontes. Nesse modo de pesquisa nenhuma ordem é executada. No chat normal, toda ordem exige sua confirmação, stop obrigatório (máx. 0,5%) e alavancagem até 8x. Ative o modo simulação para testar sem executar nem salvar.
+                  </p>
+                </div>
               )}
               {msgs.map((m) => (
                 <div key={m.id} className={m.role === "user" ? "flex justify-end" : ""}>
@@ -284,7 +294,7 @@ export function TradingChat() {
             {SUGGESTIONS.map((s) => (
               <button key={s.label} type="button" disabled={busy}
                 onClick={() => { setText(s.value); setForceResearch(s.research); inputRef.current?.focus(); }}
-                className="shrink-0 rounded-full border border-border bg-card/60 px-3 py-1 text-xs text-muted-foreground hover:text-foreground hover:border-primary/50">
+                className="shrink-0 rounded-full border border-border/80 bg-card/70 px-3 py-1.5 text-xs text-muted-foreground hover:border-primary/50 hover:bg-primary/5 hover:text-foreground disabled:opacity-50">
                 {s.label}
               </button>
             ))}
@@ -301,7 +311,7 @@ export function TradingChat() {
               ))}
             </div>
           )}
-          <div className="border-t border-border/50 p-3 flex gap-2 items-end">
+          <div className="flex items-end gap-2 border-t border-border/60 bg-background/30 p-3">
             <input ref={fileRef} type="file" multiple hidden
               accept=".txt,.md,.markdown,.ts,.tsx,.js,.jsx,.json,.py,.sql,.csv,.log,.yml,.yaml,.toml,.pine,.html,.css,.env"
               onChange={pickFiles} />

@@ -38,20 +38,20 @@ export const RiskPresetSelector = () => {
   const previewApplied = applyPreset(previewBase, preset);
 
   return (
-    <Card className="p-5 bg-gradient-to-br from-indigo-500/10 to-purple-500/10 border-indigo-500/20 mb-4">
-      <div className="flex items-center gap-2 mb-4">
-        <div className="p-2 rounded-lg bg-indigo-500/20">
-          <Sliders className="h-5 w-5 text-indigo-300" />
+    <Card className="mb-4 border-primary/20 bg-gradient-to-br from-primary/[0.07] via-card/40 to-accent/[0.06] p-5">
+      <div className="mb-4 flex items-center gap-3">
+        <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary ring-1 ring-primary/20" aria-hidden="true">
+          <Sliders className="h-4 w-4" />
         </div>
         <div>
-          <h3 className="text-base font-bold">Preset de Gestão de Risco</h3>
+          <h3 className="text-base font-semibold">Preset de Gestão de Risco</h3>
           <p className="text-xs text-muted-foreground">
             Ajusta SL/TP/trailing/leverage por qualidade do sinal
           </p>
         </div>
       </div>
 
-      <div className="grid grid-cols-3 gap-2 mb-4">
+      <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
         {(Object.keys(RISK_PRESETS) as RiskPreset[]).map((p) => {
           const meta = RISK_PRESETS[p];
           const active = p === preset;
@@ -62,15 +62,15 @@ export const RiskPresetSelector = () => {
                 variant={active ? "default" : "outline"}
                 size="sm"
                 onClick={() => select(p)}
-                className={`w-full h-auto py-2 pr-7 flex flex-col items-start gap-0.5 ${active ? '' : 'bg-background/40'}`}
+                className={`flex h-auto w-full flex-col items-start gap-0.5 whitespace-normal py-2 pl-3 pr-8 text-left ${active ? '' : 'bg-background/40'}`}
               >
-                <span className="font-bold text-xs flex items-center gap-1">
+                <span className="flex items-center gap-1 text-xs font-bold">
                   {meta.label}
                   {isCustom && (
-                    <span className="inline-block w-1.5 h-1.5 rounded-full bg-indigo-400" title="Personalizado" />
+                    <span className="inline-block h-1.5 w-1.5 rounded-full bg-primary" title="Personalizado" />
                   )}
                 </span>
-                <span className="text-[10px] opacity-80 font-normal text-left whitespace-normal leading-tight">
+                <span className="whitespace-normal text-left text-[10px] font-normal leading-tight opacity-80">
                   {meta.description}
                 </span>
               </Button>
@@ -97,7 +97,7 @@ export const RiskPresetSelector = () => {
       )}
 
       {/* Preview do efeito (referência: qualidade HIGH) */}
-      <div className="p-3 rounded-lg bg-background/40 border border-border/50">
+      <div className="rounded-xl border border-border/70 bg-background/40 p-3">
         <div className="flex items-center justify-between mb-2">
           <span className="text-[11px] text-muted-foreground uppercase tracking-wide">
             Efeito sobre qualidade <span className="font-bold text-foreground">HIGH</span>
@@ -122,9 +122,9 @@ export const RiskPresetSelector = () => {
 const PreviewStat = ({ label, base, now }: { label: string; base: string; now: string }) => {
   const changed = base !== now;
   return (
-    <div className="p-1.5 rounded bg-background/60">
+    <div className="rounded-lg border border-border/60 bg-background/50 p-1.5">
       <div className="text-[10px] text-muted-foreground">{label}</div>
-      <div className={`font-mono text-xs ${changed ? 'text-indigo-300 font-bold' : 'text-foreground'}`}>{now}</div>
+      <div className={`font-mono text-xs tabular-nums ${changed ? 'font-bold text-primary' : 'text-foreground'}`}>{now}</div>
       {changed && <div className="text-[9px] text-muted-foreground/70 line-through font-mono">{base}</div>}
     </div>
   );

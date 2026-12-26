@@ -179,12 +179,15 @@ export default function ResearchTab() {
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-      <Card className="xl:col-span-2 bg-card/50 backdrop-blur-sm border-border/40">
+      <Card className="border-border/70 bg-card/60 xl:col-span-2">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Search className="h-5 w-5 text-primary" /> Pesquisa de estratégias
+          <CardTitle className="flex items-center gap-2.5 text-lg font-semibold">
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/20" aria-hidden="true">
+              <Search className="h-5 w-5" />
+            </span>
+            <span>Pesquisa de estratégias</span>
           </CardTitle>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-xs leading-relaxed text-muted-foreground">
             Pesquisa web, matérias, repositórios do GitHub e transcrições do YouTube. Somente leitura: não executa ordens.
           </p>
         </CardHeader>
@@ -194,9 +197,14 @@ export default function ResearchTab() {
           )}
           <div className="max-h-[60vh] overflow-y-auto space-y-3 pr-1">
             {messages.length === 0 && (
-              <p className="text-sm text-muted-foreground">
-                Ex.: "Pesquise estratégias de scalping com VWAP em BTC no M1 e compare com este repositório."
-              </p>
+              <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border/80 bg-background/30 px-4 py-8 text-center">
+                <span className="grid h-10 w-10 place-items-center rounded-full bg-primary/10 text-primary ring-1 ring-primary/20" aria-hidden="true">
+                  <Search className="h-5 w-5" />
+                </span>
+                <p className="max-w-md text-sm leading-relaxed text-muted-foreground">
+                  Ex.: "Pesquise estratégias de scalping com VWAP em BTC no M1 e compare com este repositório."
+                </p>
+              </div>
             )}
             {messages.map((m, i) => (
               <div key={i} className={m.role === "user" ? "ml-8 rounded-lg bg-primary/10 p-3" : "mr-4 rounded-lg bg-muted/40 p-3"}>
@@ -240,10 +248,14 @@ export default function ResearchTab() {
         </CardContent>
       </Card>
 
-      <Card className="bg-card/50 backdrop-blur-sm border-border/40">
-        <CardHeader><CardTitle className="text-base">Leads de estratégia</CardTitle></CardHeader>
+      <Card className="border-border/70 bg-card/60">
+        <CardHeader><CardTitle className="text-base font-semibold">Leads de estratégia</CardTitle></CardHeader>
         <CardContent className="space-y-3">
-          {leads.length === 0 && <p className="text-sm text-muted-foreground">Nenhum lead salvo ainda.</p>}
+          {leads.length === 0 && (
+            <div className="rounded-xl border border-dashed border-border/80 bg-background/30 px-4 py-6 text-center">
+              <p className="text-sm text-muted-foreground">Nenhum lead salvo ainda.</p>
+            </div>
+          )}
           {leads.map((l) => (
             <div key={l.id} className="rounded-lg border border-border/40 p-3 space-y-2">
               <p className="text-sm font-medium">{l.titulo}</p>

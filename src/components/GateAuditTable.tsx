@@ -16,7 +16,7 @@ import {
 } from "@/lib/gateAudit";
 
 const QUALITY_COLORS: Record<string, string> = {
-  premium: 'bg-purple-500/20 text-purple-300 border-purple-500/30',
+  premium: 'bg-primary/15 text-primary border-primary/30',
   high: 'bg-blue-500/20 text-blue-300 border-blue-500/30',
   medium: 'bg-yellow-500/20 text-yellow-300 border-yellow-500/30',
 };
@@ -189,10 +189,10 @@ const DeviationBadge = ({ value }: { value?: number }) => {
 const DiffRow = ({ label, intended, applied, deviation, unit = '' }: { label: string; intended: string; applied: string; deviation?: number; unit?: string }) => {
   const changed = intended !== applied;
   return (
-    <div className={`grid grid-cols-4 gap-2 px-3 py-2 rounded text-xs ${changed ? 'bg-indigo-500/10 border border-indigo-500/30' : 'bg-background/40 border border-border/40'}`}>
+    <div className={`grid grid-cols-4 gap-2 rounded px-3 py-2 text-xs ${changed ? 'border border-primary/30 bg-primary/10' : 'border border-border/40 bg-background/40'}`}>
       <span className="text-muted-foreground">{label}</span>
       <span className="font-mono">{intended}{unit}</span>
-      <span className={`font-mono text-right ${changed ? 'text-indigo-300 font-semibold' : ''}`}>
+      <span className={`text-right font-mono ${changed ? 'font-semibold text-primary' : ''}`}>
         {applied}{unit} {changed && <ArrowRight className="inline h-3 w-3 ml-1 -mt-0.5" />}
       </span>
       <span className="flex justify-end"><DeviationBadge value={deviation} /></span>

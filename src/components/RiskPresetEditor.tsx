@@ -82,7 +82,7 @@ export const RiskPresetEditor = ({ preset, open, onOpenChange }: Props) => {
             Editar preset:
             <Badge variant="outline">{base.label}</Badge>
             {isCustomized && (
-              <Badge className="bg-indigo-500/20 text-indigo-300 border-indigo-500/30 border text-[10px]">
+              <Badge className="border border-primary/30 bg-primary/15 text-[10px] text-primary">
                 personalizado
               </Badge>
             )}
@@ -110,7 +110,7 @@ export const RiskPresetEditor = ({ preset, open, onOpenChange }: Props) => {
                       step={f.step}
                       value={cur}
                       onChange={e => update(f.key, e.target.value)}
-                      className={`h-8 text-xs font-mono ${changed ? 'border-indigo-500/50' : ''}`}
+                      className={`h-8 font-mono text-xs tabular-nums ${changed ? 'border-primary/50' : ''}`}
                     />
                     <p className="text-[10px] text-muted-foreground">{f.hint}</p>
                   </div>
