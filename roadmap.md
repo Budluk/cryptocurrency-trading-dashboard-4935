@@ -7,7 +7,7 @@
 - [x] **Visão geral, robô e chat**: resumo da conta Bybit em colunas com divisores, títulos com ícone em chip, estados de carregamento/vazio em cartões tracejados e botão do assistente com gradiente e brilho; botões do robô quebram linha no mobile (corrige overflow de 79 px na aba Robô em 390 px).
 - [x] **Acesso**: tela de login/recuperação com a marca "AI Trading", cartão translúcido, aviso de erro em caixa e abas com estado ativo em destaque; `index.html` com `lang="pt-BR"`, título/descrição e `theme-color`.
 - [x] Validação local: `tsc`, `eslint`, 134 testes Vitest (18 arquivos), `vite build` (produção e development); prévia Playwright em desktop (1440 px) e mobile (390 px) sem overflow horizontal em todas as abas e sem erros de console próprios do app.
-- [ ] Publicação no Lovable e conferência no app publicado (pendente).
+- [x] Publicado no Lovable em 25/12/2026 ("Seu site foi atualizado") e conferido no app publicado: bundle `assets/index-Du-EnmH1.js`, `lang="pt-BR"`, título "AI Trading · Painel operacional", cabeçalho/abas/cartões novos e sem erros de console. Nenhuma edge function foi alterada (sem redeploy).
 
 ## B3: custos, relatório do paper, monitoramento do bridge e performance (25/12/2026)
 - [x] **Custos e slippage** no paper e no backtest do chat: emolumentos B3 por contrato/lado (WIN R$ 0,25; WDO R$ 0,20), corretagem 0, slippage adverso de 1 tick na saída (`b3AdverseFill`, estendido para entrada+saída no backtest), IR day trade de 20% sobre o ganho positivo. `result_brl` continua sendo o líquido; bruto, emolumentos e IR ficam gravados separados.
