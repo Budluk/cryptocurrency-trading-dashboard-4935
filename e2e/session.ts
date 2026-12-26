@@ -49,6 +49,15 @@ const FAKE_SESSION = {
  * Semeia a sessão e responde às rotas do Supabase usadas na carga do painel.
  */
 export async function installFakeSession(page: Page): Promise<void> {
+  // Widgets de terceiros (script do editor e gráficos do TradingView) não fazem
+  // parte do app e podem segurar o evento `load` por dezenas de segundos em
+  // runners lentos ou sem internet estável. Os erros de rede dessas origens
+  // já são ignorados por collectConsoleErrors.
+  await page.route("**cdn.gpteng.co**", (route) => route.abort());
+  await page.route(/^https?:\/\/([a-z0-9-]+\.)*tradingview\.com\//i, (route) =>
+    route.abort(),
+  );
+
   await page.addInitScript(
     ([key, value]) => {
       window.localStorage.setItem(key, value);

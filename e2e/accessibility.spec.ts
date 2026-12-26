@@ -25,6 +25,9 @@ function describeViolation(violation: {
 test("Visão geral não introduz violações críticas/graves de acessibilidade", async ({
   page,
 }) => {
+  // A varredura axe-core completa do painel com B3 + corretoras leva mais que
+  // os 90 s padrão em runners lentos.
+  test.setTimeout(180_000);
   // Cache HTTP desligado: a varredura usa sempre os assets atuais do preview.
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });

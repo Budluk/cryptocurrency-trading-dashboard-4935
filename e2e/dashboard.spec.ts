@@ -1,5 +1,7 @@
 import { expect, test, type ConsoleMessage, type Page } from "@playwright/test";
 
+import { activeContract } from "../src/lib/b3Contracts";
+import { b3ContractSizing } from "../src/lib/b3Paper";
 import { installFakeSession, signInWithTestAccount } from "./session";
 
 const BYBIT_TRADING_ROUTE = "**/functions/v1/bybit-trading";
@@ -104,13 +106,26 @@ test("Visão geral mostra B3 + corretoras, as 9 venues e os contratos vigentes",
   }
 
   // O painel B3 fica montado em abas inativas (forceMount): considera só o visível.
-  await expect(page.getByText(/WINZ26/).filter({ visible: true }).first()).toBeVisible();
-  await expect(page.getByText(/WDOZ26/).filter({ visible: true }).first()).toBeVisible();
+  // Os contratos vigentes mudam no vencimento (WINZ26 → WING27 em 17/12/2026,
+  // WDOZ26 → WDOF27 em 02/12/2026), então o teste usa a mesma agenda do app.
+  const win = activeContract("WIN");
+  const wdo = activeContract("WDO");
+  expect(win, "contrato WIN vigente").toBeTruthy();
+  expect(wdo, "contrato WDO vigente").toBeTruthy();
+  await expect(page.getByText(new RegExp(win!)).filter({ visible: true }).first()).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(page.getByText(new RegExp(wdo!)).filter({ visible: true }).first()).toBeVisible({
+    timeout: 15_000,
+  });
 });
 
 test("B3 exibe o sinal e só simula WIN/WDO após confirmação, sem ordem real", async ({
   page,
 }) => {
+  // Cenário interativo com charts + confirmação + reload: em runners lentos
+  // (ex.: 2 vCPUs sem GPU) passa dos 90 s padrão.
+  test.setTimeout(180_000);
   await installFakeSession(page);
 
   // Fixa o horário em um pregão com contratos vigentes (03/12/2026, 12:00 BRT).
@@ -180,31 +195,48 @@ test("B3 exibe o sinal e só simula WIN/WDO após confirmação, sem ordem real"
   await expect(page.getByRole("button", { name: "Simular entrada Mini índice" })).toBeEnabled();
   await expect(page.getByRole("button", { name: "Simular entrada Mini dólar" })).toBeEnabled();
 
+  // Dimensionamento por risco com o capital padrão (R$ 10.000): orçamento de
+  // 0,5% = R$ 50; stop de 100 pts no WIN = R$ 20/contrato → 2 contratos.
+  const contracts = b3ContractSizing("WIN", 130000, 129900, 10_000)?.contracts ?? 1;
+  expect(contracts, "contratos dimensionados para o sinal de teste").toBe(2);
+
   await page.getByRole("button", { name: "Simular entrada Mini índice" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading", { name: /Confirmar simulação/ })).toBeVisible();
   await expect(dialog.getByText(/Compra · WINZ26/)).toBeVisible();
-  await expect(dialog.getByText("R$ 20,00")).toBeVisible();
+  // "R$ 20,00" aparece duas vezes no diálogo (linha do stop e resumo do
+  // dimensionamento); o texto único evita a violação de strict mode.
+  await expect(dialog.getByText("Risco por contrato: R$ 20,00")).toBeVisible();
   await expect(dialog.getByText("1 : 2")).toBeVisible();
-  expect(await page.evaluate(() => localStorage.getItem("b3-paper-simulations"))).toBe(null);
+  // Abrir e revisar o diálogo não cria simulação: o espelho local pode já
+  // existir como lista vazia (o painel persiste o estado inicial), mas não
+  // pode conter nenhum registro antes da confirmação.
+  const beforeConfirm = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("b3-paper-simulations") ?? "[]"),
+  );
+  expect(beforeConfirm).toEqual([]);
 
   await dialog.getByRole("button", { name: "Confirmar simulação" }).click();
-  await expect(dialog).toBeHidden();
-  await expect(win.getByLabel("Simulação aberta Mini índice")).toBeVisible();
-  await expect(win.getByText(/Compra · 1 contrato/)).toBeVisible();
+  // O dialog só sai do DOM depois da animação de saída (150 ms no desktop);
+  // em runners sem GPU ela pode atrasar alguns segundos.
+  await expect(dialog).toBeHidden({ timeout: 20_000 });
+  await expect(win.getByLabel("Simulação aberta Mini índice")).toBeVisible({ timeout: 20_000 });
+  await expect(win.getByText(new RegExp(`Compra · ${contracts} contratos`))).toBeVisible();
 
   const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("b3-paper-simulations") ?? "[]"));
   expect(stored).toHaveLength(1);
-  expect(stored[0]).toMatchObject({ symbol: "WINZ26", side: "BUY", entryPrice: 130000, contracts: 1 });
+  expect(stored[0]).toMatchObject({ symbol: "WINZ26", side: "BUY", entryPrice: 130000, contracts });
 
   // Recarregar mantém a simulação local e nenhuma ordem real foi enviada.
   await page.reload();
   await page.locator("summary").filter({ hasText: "Mini índice e mini dólar (B3)" }).click();
-  await expect(page.getByLabel("Simulação aberta Mini índice")).toBeVisible();
+  await expect(page.getByLabel("Simulação aberta Mini índice")).toBeVisible({ timeout: 20_000 });
   expect(orders.filter((body) => body.action === "place_order")).toEqual([]);
 });
 
 test("Simular ordem envia dry_run=true e nunca uma ordem real", async ({ page }) => {
+  // Abrir o disclosure e clicar no botão passa dos 90 s padrão em runners lentos.
+  test.setTimeout(180_000);
   await installFakeSession(page);
 
   type BybitBody = { action?: string; params?: Record<string, unknown> };
