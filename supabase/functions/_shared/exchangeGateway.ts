@@ -15,6 +15,7 @@ import {
 import { sendExchangeRequest } from './exchangeAdapters.ts';
 import { checkRiskBudget, clampLeverage, RISK, type RiskBudgetState } from './autonomousRisk.ts';
 import { makeConfirmationToken, matchesConfirmation, verifyConfirmationToken } from './tradingChat.ts';
+import { PublicError } from './publicError.ts';
 import { envWithStoredCredential, hasCompleteStoredCredential, type StoredExchangeCredentials } from './exchangeKeys.ts';
 
 export type ExchangeParams = Record<string, unknown>;
@@ -61,7 +62,7 @@ function canonicalArgs(params: ExchangeParams): ExchangeParams {
 
 function requireSpec(params: ExchangeParams): ExchangeSpec {
   const spec = getExchangeSpec(params.exchange);
-  if (!spec) throw new Error('Exchange inválida ou não suportada');
+  if (!spec) throw new PublicError('Exchange inválida ou não suportada');
   return spec;
 }
 
@@ -122,9 +123,9 @@ export async function handleExchangeAction(
     const spec = requireSpec(params);
     const targetAction = String(params.target_action ?? '');
     const tool = WRITE_TOOLS[targetAction];
-    if (!tool) throw new Error('Ação proposta inválida');
-    if (spec.id === 'BYBIT') throw new Error('Use as ações nativas da Bybit');
-    if (spec.id === 'B3' || !spec.supportsOrders) throw new Error('B3 não envia ordens; somente sinais');
+    if (!tool) throw new PublicError('Ação proposta inválida');
+    if (spec.id === 'BYBIT') throw new PublicError('Use as ações nativas da Bybit');
+    if (spec.id === 'B3' || !spec.supportsOrders) throw new PublicError('B3 não envia ordens; somente sinais');
     const args = canonicalArgs(params);
     const { exchange: _exchange, target_action: _target, ...toolArgs } = args;
     const token = await makeConfirmationToken({
@@ -137,12 +138,12 @@ export async function handleExchangeAction(
       expiresInSeconds: 300,
     };
   }
-  if (!ROUTED_ACTIONS.has(action)) throw new Error(`Ação desconhecida: ${action}`);
+  if (!ROUTED_ACTIONS.has(action)) throw new PublicError(`Ação desconhecida: ${action}`);
 
   const spec = requireSpec(params);
   // A Bybit continua no caminho nativo (HMAC v2); o roteador serve apenas
   // às venues adicionadas, para não criar um segundo caminho de ordens reais.
-  if (spec.id === 'BYBIT') throw new Error('Use as ações nativas da Bybit');
+  if (spec.id === 'BYBIT') throw new PublicError('Use as ações nativas da Bybit');
   // Credencial salva na tela de APIs tem prioridade sobre o ambiente do
   // servidor; flags *_ENABLE_LIVE continuam vindo do ambiente.
   const readEnv: EnvReader = envWithStoredCredential(spec, ctx.storedCredentials, ctx.readEnv);
@@ -152,11 +153,11 @@ export async function handleExchangeAction(
 
   if (isWrite) {
     if (spec.id === 'B3') {
-      throw new Error('B3 é somente sinais/simulação; nenhuma ordem é enviada');
+      throw new PublicError('B3 é somente sinais/simulação; nenhuma ordem é enviada');
     }
     // Testnet aceita simulação (dry_run), mas nunca o caminho real.
     if (!spec.supportsOrders && !(spec.paper && dryRun)) {
-      throw new Error('Venue somente simulação; nenhuma ordem real é enviada');
+      throw new PublicError('Venue somente simulação; nenhuma ordem real é enviada');
     }
     if (dryRun) return simulatedWrite(spec, action, params, spec.paper ? 'paper_testnet' : 'dry_run');
     const creds = exchangeCredentials(spec, readEnv);
@@ -164,14 +165,14 @@ export async function handleExchangeAction(
       return simulatedWrite(spec, action, params, 'live_not_enabled');
     }
     if (action === 'place_order') {
-      if (!ctx.riskState) throw new Error('Estado de risco indisponível; ordem real bloqueada');
+      if (!ctx.riskState) throw new PublicError('Estado de risco indisponível; ordem real bloqueada');
       const budget = checkRiskBudget(ctx.riskState);
-      if (!budget.allowed) throw new Error(`Limite de risco: ${budget.reason}`);
+      if (!budget.allowed) throw new PublicError(`Limite de risco: ${budget.reason}`);
     }
     const tool = WRITE_TOOLS[action];
     const confirmation = await verifyConfirmationToken(params.confirm_token, ctx.userId, ctx.confirmationKey);
     if (!matchesConfirmation(confirmation, tool, args)) {
-      throw new Error('Confirmação ausente, expirada ou divergente dos argumentos da ordem');
+      throw new PublicError('Confirmação ausente, expirada ou divergente dos argumentos da ordem');
     }
     const result = await sendExchangeRequest({
       exchange: spec.id, action, params: args,

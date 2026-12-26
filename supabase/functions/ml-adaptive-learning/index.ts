@@ -1153,7 +1153,7 @@ Com base nesses dados REAIS, forneça recomendações ESPECÍFICAS e ACIONÁVEIS
     console.error('❌ Erro ML:', error);
     return new Response(JSON.stringify({ 
       success: false,
-      error: error instanceof Error ? error.message : String(error)
+      error: 'Erro interno no aprendizado adaptativo.'
     }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },

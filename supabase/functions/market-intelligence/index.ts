@@ -46,7 +46,7 @@ Deno.serve(async (req) => {
     });
   } catch (error) {
     console.error('Market Intelligence error:', error);
-    return new Response(JSON.stringify({ success: false, error: error instanceof Error ? error.message : String(error) }), {
+    return new Response(JSON.stringify({ success: false, error: 'Erro interno na análise de mercado.' }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });

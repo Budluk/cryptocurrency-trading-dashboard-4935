@@ -90,7 +90,7 @@ Deno.serve(async (req) => {
           console.error('Error analyzing order flow:', error);
           socket.send(JSON.stringify({
             type: 'error',
-            message: error instanceof Error ? error.message : String(error),
+            message: 'Erro interno ao analisar fluxo de ordens.',
           }));
         }
       }, 5000); // A cada 5 segundos
@@ -152,7 +152,7 @@ Deno.serve(async (req) => {
     );
   } catch (error) {
     return new Response(
-      JSON.stringify({ error: error instanceof Error ? error.message : String(error) }),
+      JSON.stringify({ error: 'Erro interno ao analisar fluxo de ordens.' }),
       { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
   }

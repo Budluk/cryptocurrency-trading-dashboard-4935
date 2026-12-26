@@ -29,6 +29,7 @@ const {
   b3SessionOpen,
   describeAction,
   fetchB3News,
+  handleTradingChat,
   isB3LikeSymbol,
   isConsumedConfirmation,
   isExecutionTool,
@@ -357,5 +358,23 @@ describe('[tradingChat] simulação paper de entradas B3', () => {
     expect(blocked).toMatchObject({ allowed: false, reason: expect.stringContaining('Cooldown pós-stop') });
     const later = new Date('2026-12-22T14:26:00Z'); // 11:26 BRT, 16 min após o stop
     expect(b3PaperEntryCheck({ args: { symbol: 'WING27', side: 'BUY' }, quote: { ...quote, updated_at: later.toISOString() }, history: stop, now: later }).allowed).toBe(true);
+  });
+});
+
+describe('[tradingChat] gate de administrador', () => {
+  const chatReq = (action: string) => new Request('https://example.com/functions/v1/bybit-trading', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action }),
+  });
+  const neverExec = async () => { throw new Error('exec não deveria ser chamado sem admin'); };
+
+  test('recusa chat sem usuário admin verificado e sem cair no ANON_ID', async () => {
+    const semCaller = await handleTradingChat(chatReq('chat_history'), neverExec, { userId: null, internal: false });
+    expect(semCaller.status).toBe(403);
+    const semObjeto = await handleTradingChat(chatReq('chat_send'), neverExec, undefined as never);
+    expect(semObjeto.status).toBe(403);
+    const internaSemUsuario = await handleTradingChat(chatReq('chat_clear'), neverExec, { userId: null, internal: false });
+    expect(internaSemUsuario.status).toBe(403);
   });
 });

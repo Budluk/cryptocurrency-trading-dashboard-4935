@@ -291,7 +291,10 @@ export async function handleResearch(body: Record<string, unknown>, authHeader: 
       ficha,
       fontes: Array.isArray((ficha as Record<string, unknown>).fontes) ? (ficha as Record<string, unknown>).fontes : [],
     });
-    if (error) return jsonResponse({ error: `Falha ao salvar lead: ${error.message}` }, 500);
+    if (error) {
+    console.error('[research] falha ao salvar lead:', error.message);
+    return jsonResponse({ error: 'Não foi possível salvar o lead. Tente novamente.' }, 500);
+  }
     await svc.from('audit_log').insert({ actor: userId, action: 'research_save_lead', detail: { titulo } });
     return jsonResponse({ ok: true });
   }
@@ -396,7 +399,8 @@ export async function handleResearch(body: Record<string, unknown>, authHeader: 
       break;
     }
   } catch (e) {
-    return jsonResponse({ error: `Erro durante a pesquisa: ${(e as Error).message}` }, 500);
+    console.error('[research] erro durante a pesquisa:', e instanceof Error ? e.message : String(e));
+    return jsonResponse({ error: 'Erro durante a pesquisa. Tente novamente.' }, 500);
   }
 
   if (!finalContent) return jsonResponse({ error: 'A pesquisa excedeu o número máximo de etapas. Tente uma pergunta mais específica.' }, 502);
@@ -467,7 +471,10 @@ export async function handleResearch(body: Record<string, unknown>, authHeader: 
       { user_id: userId, role: 'user', content: storedUser },
       { user_id: userId, role: 'assistant', content: visibleReply },
     ]);
-    if (chatErr) return jsonResponse({ error: `Pesquisa concluída, mas falhou ao salvar no chat: ${chatErr.message}` }, 500);
+    if (chatErr) {
+    console.error('[research] falha ao salvar no chat:', chatErr.message);
+    return jsonResponse({ error: 'Pesquisa concluída, mas não foi possível salvar no chat.' }, 500);
+  }
   }
 
   return jsonResponse({

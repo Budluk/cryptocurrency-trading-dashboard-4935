@@ -2,6 +2,18 @@
 // ou chamadas internas com a chave de serviço. Nunca confia em userId do corpo.
 import { createClient } from 'npm:@supabase/supabase-js@2.57.4';
 
+// Comparação em tempo constante para o token interno (evita distinguir a
+// chave de serviço por tempo de resposta). O tamanho é público.
+function safeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const left = enc.encode(a);
+  const right = enc.encode(b);
+  if (left.length !== right.length) return false;
+  let diff = 0;
+  for (let i = 0; i < left.length; i += 1) diff |= left[i] ^ right[i];
+  return diff === 0;
+}
+
 export type CallerResult =
   | { ok: true; userId: string | null; internal: boolean }
   | { ok: false; response: Response };
@@ -17,7 +29,7 @@ export async function requireAdmin(req: Request, corsHeaders: Record<string, str
   if (!auth.startsWith('Bearer ')) return deny(401, 'Não autenticado. Entre com uma conta de administrador.');
   const token = auth.slice(7).trim();
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
-  if (serviceKey && token === serviceKey) return { ok: true, userId: null, internal: true };
+  if (serviceKey && safeEqual(token, serviceKey)) return { ok: true, userId: null, internal: true };
 
   const svc = createClient(Deno.env.get('SUPABASE_URL')!, serviceKey);
   const { data, error } = await svc.auth.getUser(token);

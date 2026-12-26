@@ -490,7 +490,6 @@ Responda APENAS em JSON válido: {"action": "", "confidence": 0, "target": 0, "s
     console.error('Error in AI analysis:', error);
     return new Response(JSON.stringify({ 
       error: 'Erro na análise de IA', 
-      details: (error as Error)?.message ?? String(error),
       fallback_data: {
         signal: {
           action: 'HOLD',

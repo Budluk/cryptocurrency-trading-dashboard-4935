@@ -997,7 +997,7 @@ async function runB3Simulation(db: any, a: any) {
     .limit(limit * Math.max(1, requested.length) * 3);
   if (error) return { out: 'Não consegui ler os candles B3 agora (tente de novo).' };
   const resultados = requested.map((s) =>
-    b3BacktestEntries((candles ?? []).filter((c) => String(c.symbol) === s), s, a));
+    b3BacktestEntries((candles ?? []).filter((c: any) => String(c.symbol) === s), s, a));
   return {
     out: cut({
       fonte: 'candles reais de 1 min do Profit Pro RTD (b3_candles_1m)',
@@ -1636,15 +1636,18 @@ async function createDb() {
   return createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
 }
 
-export async function handleTradingChat(req: Request, exec: Exec): Promise<Response> {
+export type ChatCaller = { userId: string | null; internal: boolean };
+
+export async function handleTradingChat(req: Request, exec: Exec, caller: ChatCaller): Promise<Response> {
   try {
-    const db = await createDb();
-    let userId = ANON_ID;
-    const auth = req.headers.get('Authorization');
-    if (auth?.startsWith('Bearer ')) {
-      const { data } = await db.auth.getUser(auth.slice(7));
-      if (data?.user) userId = data.user.id;
+    // A identidade vem do token já verificado por requireAdmin (no entrypoint
+    // da função); o chat nunca deriva usuário do corpo nem cai em ANON_ID sem
+    // autorização. Chamadas internas com service role usam o usuário sistema.
+    if (!caller || (!caller.userId && !caller.internal)) {
+      return json({ error: 'Acesso restrito a administradores.' }, 403);
     }
+    const db = await createDb();
+    const userId = caller.userId ?? ANON_ID;
     const body = await req.json().catch(() => ({}));
     const action = body?.action;
     const signKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -1748,8 +1751,18 @@ export async function handleTradingChat(req: Request, exec: Exec): Promise<Respo
         body: JSON.stringify({ model: 'google/gemini-3.8-flash', messages, tools: TOOLS }),
       });
       if (!res.ok) {
-        const t = await res.text();
-        return json({ error: res.status === 402 ? 'Créditos de IA esgotados' : res.status === 429 ? 'Muitas mensagens, aguarde um pouco' : `IA indisponível (${res.status})`, detail: t.slice(0, 300) }, res.status);
+        // O corpo do provedor pode conter URL, chave ou detalhe interno: fica
+        // só no log do servidor e nunca volta para o cliente.
+        await res.text().catch(() => '');
+        console.warn(`[trading-chat] provedor de IA respondeu HTTP ${res.status}`);
+        const status = res.status === 402 || res.status === 429 ? res.status : 503;
+        return json({
+          error: res.status === 402
+            ? 'Créditos de IA esgotados'
+            : res.status === 429
+              ? 'Muitas mensagens, aguarde um pouco'
+              : 'IA indisponível no momento. Tente novamente.',
+        }, status);
       }
       const m = (await res.json()).choices?.[0]?.message;
       if (!m) break;
@@ -1791,7 +1804,7 @@ export async function handleTradingChat(req: Request, exec: Exec): Promise<Respo
     if (error) throw error;
     return json({ ok: true, needs_confirmation: signed.length > 0, pending: signed });
   } catch (e) {
-    console.error('[trading-chat]', e);
-    return json({ error: (e as Error).message }, 500);
+    console.error('[trading-chat]', e instanceof Error ? e.message : 'erro desconhecido');
+    return json({ error: 'Não foi possível processar a mensagem. Tente novamente.' }, 500);
   }
 }

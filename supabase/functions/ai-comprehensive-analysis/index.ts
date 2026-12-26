@@ -934,7 +934,7 @@ Responda APENAS em JSON válido, sem markdown.`
     console.error('❌ Erro análise:', error);
     return new Response(JSON.stringify({ 
       success: false, 
-      error: error instanceof Error ? error.message : String(error)
+      error: 'Erro interno ao processar a análise.'
     }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },

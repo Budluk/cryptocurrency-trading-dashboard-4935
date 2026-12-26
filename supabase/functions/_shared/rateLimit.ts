@@ -20,8 +20,42 @@ const DEFAULT_CONFIG: RateLimitConfig = {
   keyPrefix: 'ratelimit',
 };
 
+const MAX_WINDOW_MS = 10 * 60_000;
+const MEMORY_MAX_KEYS = 5_000;
+const MEMORY_PRUNE_EVERY = 200;
+
 // In-memory fallback for environments without KV
 const memoryStore = new Map<string, number[]>();
+let memoryCalls = 0;
+
+// FNV-1a de 32 bits (duas sementes → 64 bits em hexadecimal). Só serve para
+// derivar um identificador pseudônimo e estável a partir do token; o token em
+// si nunca é guardado no rate limiter.
+function stableHash(value: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x9e3779b9;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    a = Math.imul(a ^ code, 0x01000193) >>> 0;
+    b = Math.imul(b ^ code, 0x85ebca6b) >>> 0;
+  }
+  return (a >>> 0).toString(16).padStart(8, '0') + (b >>> 0).toString(16).padStart(8, '0');
+}
+
+function pruneMemory(now: number): void {
+  for (const [key, timestamps] of memoryStore) {
+    const last = timestamps[timestamps.length - 1] ?? 0;
+    if (last === 0 || now - last > MAX_WINDOW_MS) memoryStore.delete(key);
+  }
+  // Se mesmo depois de remover os expirados o mapa passar do teto (ataque
+  // com muitos identificadores distintos), descarta os mais antigos. O Map
+  // preserva a ordem de inserção, então os primeiros são os mais velhos.
+  while (memoryStore.size > MEMORY_MAX_KEYS) {
+    const oldest = memoryStore.keys().next().value;
+    if (oldest === undefined) break;
+    memoryStore.delete(oldest);
+  }
+}
 
 export async function checkRateLimit(
   identifier: string,
@@ -29,9 +63,10 @@ export async function checkRateLimit(
   kv?: Deno.Kv
 ): Promise<RateLimitResult> {
   const { maxRequests, windowMs, keyPrefix } = { ...DEFAULT_CONFIG, ...config };
+  const window = Math.min(Math.max(1, windowMs), MAX_WINDOW_MS);
   const key = `${keyPrefix}:${identifier}`;
   const now = Date.now();
-  const windowStart = now - windowMs;
+  const windowStart = now - window;
 
   let requests: number[];
 
@@ -42,14 +77,22 @@ export async function checkRateLimit(
     requests.push(now);
     await kv.set([key], requests);
   } else {
-    // Fallback to in-memory (per-instance only)
+    // Fallback to in-memory (per-instance only). Limpa chaves antigas de
+    // tempos em tempos e poda cada bucket para não crescer sem limite.
+    memoryCalls += 1;
+    if (memoryCalls % MEMORY_PRUNE_EVERY === 0 || memoryStore.size > MEMORY_MAX_KEYS) {
+      pruneMemory(now);
+    }
     requests = (memoryStore.get(key) || []).filter(t => t > windowStart);
     requests.push(now);
+    // Um bucket só precisa guardar o suficiente para saber que estourou o
+    // limite; sem isto, requisições bloqueadas em sequência cresceriam o array.
+    if (requests.length > maxRequests + 1) requests = requests.slice(-(maxRequests + 1));
     memoryStore.set(key, requests);
   }
 
   const remaining = Math.max(0, maxRequests - requests.length);
-  const resetTime = requests.length > 0 ? requests[0] + windowMs : now + windowMs;
+  const resetTime = requests.length > 0 ? requests[0] + window : now + window;
 
   return {
     allowed: requests.length <= maxRequests,
@@ -57,6 +100,16 @@ export async function checkRateLimit(
     resetTime,
     totalRequests: requests.length,
   };
+}
+
+/** Somente para testes: limpa o estado em memória e informa quantas chaves há. */
+export function resetRateLimitMemory(): void {
+  memoryStore.clear();
+  memoryCalls = 0;
+}
+
+export function rateLimitMemorySize(): number {
+  return memoryStore.size;
 }
 
 export function rateLimitHeaders(result: RateLimitResult): HeadersInit {
@@ -87,19 +140,23 @@ export function createRateLimitResponse(result: RateLimitResult, corsHeaders: He
 
 // Helper to extract client identifier from request
 export function getClientIdentifier(req: Request): string {
-  // Priority: authenticated user > API key > IP
+  // Priority: authenticated user > API key > IP. O hash usa o valor completo:
+  // o prefixo dos JWTs é sempre igual, então truncar o token fazia todos os
+  // usuários caírem no mesmo bucket.
   const authHeader = req.headers.get('authorization');
   if (authHeader?.startsWith('Bearer ')) {
-    return `user:${authHeader.slice(7).slice(0, 16)}`; // Truncated token
-  }
-  
-  const apiKey = req.headers.get('x-api-key');
-  if (apiKey) {
-    return `apikey:${apiKey.slice(0, 16)}`;
+    return `user:${stableHash(authHeader.slice(7).trim())}`;
   }
 
-  // Fallback to IP (behind proxy, use x-forwarded-for)
-  const forwarded = req.headers.get('x-forwarded-for');
-  const ip = forwarded?.split(',')[0]?.trim() || 'unknown';
-  return `ip:${ip}`;
+  const apiKey = req.headers.get('x-api-key');
+  if (apiKey) {
+    return `apikey:${stableHash(apiKey)}`;
+  }
+
+  // X-Forwarded-For pode trazer valores enviados pelo cliente à esquerda; o
+  // proxy acrescenta o IP real à direita, então usamos o último valor.
+  const forwarded = (req.headers.get('x-forwarded-for') || '')
+    .split(',').map((part) => part.trim()).filter(Boolean);
+  const ip = forwarded[forwarded.length - 1] || req.headers.get('x-real-ip')?.trim() || 'unknown';
+  return `ip:${ip.slice(0, 64)}`;
 }

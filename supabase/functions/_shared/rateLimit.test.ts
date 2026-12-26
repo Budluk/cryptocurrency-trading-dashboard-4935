@@ -1,5 +1,8 @@
 import { test, expect, beforeEach, afterEach } from 'bun:test';
-import { checkRateLimit, getClientIdentifier, createRateLimitResponse, rateLimitHeaders } from './rateLimit.ts';
+import {
+  checkRateLimit, getClientIdentifier, createRateLimitResponse, rateLimitHeaders,
+  resetRateLimitMemory, rateLimitMemorySize,
+} from './rateLimit.ts';
 
 // Mock Request for testing
 function createMockRequest(headers: Record<string, string> = {}): Request {
@@ -57,22 +60,51 @@ test('checkRateLimit resets after window', async () => {
   expect(result.remaining).toBe(1);
 });
 
-test('getClientIdentifier extracts user from Bearer token', () => {
+test('getClientIdentifier hashes the whole Bearer token without exposing it', () => {
   const req = createMockRequest({ 'authorization': 'Bearer abcdefghijklmnopqrstuvwxyz' });
   const id = getClientIdentifier(req);
-  expect(id).toBe('user:abcdefghijklmnop');
+  expect(id.startsWith('user:')).toBe(true);
+  expect(id).not.toContain('abcdefghijklmnop');
+  expect(id).toBe(getClientIdentifier(createMockRequest({ 'authorization': 'Bearer abcdefghijklmnopqrstuvwxyz' })));
 });
 
-test('getClientIdentifier extracts API key', () => {
+test('getClientIdentifier separates tokens that share the same JWT header', () => {
+  // Todo JWT do Supabase começa com o mesmo header Base64; truncar em 16
+  // caracteres colocava todos os usuários no mesmo bucket.
+  const header = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9';
+  const a = getClientIdentifier(createMockRequest({ 'authorization': `Bearer ${header}.payload-a.sig` }));
+  const b = getClientIdentifier(createMockRequest({ 'authorization': `Bearer ${header}.payload-b.sig` }));
+  expect(a).not.toBe(b);
+});
+
+test('getClientIdentifier hashes the API key', () => {
   const req = createMockRequest({ 'x-api-key': 'my-api-key-12345' });
   const id = getClientIdentifier(req);
-  expect(id).toBe('apikey:my-api-key-12345');
+  expect(id.startsWith('apikey:')).toBe(true);
+  expect(id).not.toContain('my-api-key-12345');
+  expect(id).toBe(getClientIdentifier(createMockRequest({ 'x-api-key': 'my-api-key-12345' })));
 });
 
-test('getClientIdentifier falls back to IP', () => {
+test('getClientIdentifier falls back to IP and uses the proxy-appended value', () => {
   const req = createMockRequest({ 'x-forwarded-for': '192.168.1.1, 10.0.0.1' });
   const id = getClientIdentifier(req);
-  expect(id).toBe('ip:192.168.1.1');
+  // O valor mais à direita é o acrescentado pelo proxy; o da esquerda pode
+  // ser forjado pelo cliente.
+  expect(id).toBe('ip:10.0.0.1');
+  const spoofed = getClientIdentifier(createMockRequest({ 'x-forwarded-for': '203.0.113.7, 10.0.0.1' }));
+  expect(spoofed).toBe(id);
+  expect(getClientIdentifier(createMockRequest({ 'x-real-ip': '198.51.100.9' }))).toBe('ip:198.51.100.9');
+});
+
+test('different bearer tokens do not share a rate limit bucket', async () => {
+  const config = { maxRequests: 1, windowMs: 60_000 };
+  const reqA = createMockRequest({ 'authorization': 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.user-a.sig' });
+  const reqB = createMockRequest({ 'authorization': 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.user-b.sig' });
+  await checkRateLimit(getClientIdentifier(reqA), config);
+  const blocked = await checkRateLimit(getClientIdentifier(reqA), config);
+  const other = await checkRateLimit(getClientIdentifier(reqB), config);
+  expect(blocked.allowed).toBe(false);
+  expect(other.allowed).toBe(true);
 });
 
 test('getClientIdentifier uses unknown for missing IP', () => {
@@ -134,4 +166,28 @@ test('rate limit works with custom keyPrefix', async () => {
   
   const result2 = await checkRateLimit(identifier, config2);
   expect(result2.allowed).toBe(true); // Different prefix = separate bucket
+});
+
+test('in-memory fallback keeps the store bounded even with many distinct identifiers', async () => {
+  resetRateLimitMemory();
+  const config = { maxRequests: 5, windowMs: 60_000, keyPrefix: 'bound-test' };
+  // Muitos identificadores distintos (ex.: ataque por IP/token forjado) não
+  // podem fazer o Map crescer sem limite.
+  for (let i = 0; i < 5_200; i++) {
+    await checkRateLimit(`id-${i}`, config);
+  }
+  expect(rateLimitMemorySize()).toBeLessThanOrEqual(5_001);
+  expect(rateLimitMemorySize()).toBeGreaterThan(4_000);
+  resetRateLimitMemory();
+});
+
+test('blocked requests keep the bucket capped and stay blocked', async () => {
+  resetRateLimitMemory();
+  const config = { maxRequests: 2, windowMs: 60_000, keyPrefix: 'cap-test' };
+  for (let i = 0; i < 50; i++) await checkRateLimit('hammer', config);
+  const result = await checkRateLimit('hammer', config);
+  expect(result.allowed).toBe(false);
+  expect(result.remaining).toBe(0);
+  expect(result.totalRequests).toBe(3);
+  resetRateLimitMemory();
 });

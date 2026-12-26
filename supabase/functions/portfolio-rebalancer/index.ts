@@ -134,7 +134,7 @@ Deno.serve(async (req) => {
   } catch (error) {
     console.error('Portfolio Rebalancer Error:', error);
     return new Response(
-      JSON.stringify({ error: error instanceof Error ? error.message : String(error) }),
+      JSON.stringify({ error: 'Erro interno ao rebalancear o portfólio.' }),
       { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
   }

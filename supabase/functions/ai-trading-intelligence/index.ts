@@ -59,7 +59,7 @@ Deno.serve(async (req) => {
     });
   } catch (error) {
     console.error('AI Trading Intelligence error:', error);
-    return new Response(JSON.stringify({ success: false, error: error instanceof Error ? error.message : String(error) }), {
+    return new Response(JSON.stringify({ success: false, error: 'Erro interno na análise de trading.' }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
@@ -283,7 +283,7 @@ Responda em JSON VÁLIDO:
     return { error: 'Failed to parse AI response' };
   } catch (error) {
     console.error('❌ Comprehensive analysis error:', error);
-    return { error: error instanceof Error ? error.message : String(error) };
+    return { error: 'Erro interno na análise.' };
   }
 }
 

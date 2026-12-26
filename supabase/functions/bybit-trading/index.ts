@@ -19,6 +19,8 @@ const BYBIT_API_KEY = Deno.env.get('BYBIT_API_KEY') || '';
 const BYBIT_API_SECRET = Deno.env.get('BYBIT_API_SECRET') || '';
 import { fetchB3News, handleTradingChat } from "../_shared/tradingChat.ts";
 import { requireAdmin } from "../_shared/requireAdmin.ts";
+import { PublicError } from "../_shared/publicError.ts";
+import { checkRateLimit, createRateLimitResponse } from "../_shared/rateLimit.ts";
 import { RISK, BUDGET, checkRiskBudget, riskStatusSnapshot, type RiskBudgetLimits, type RiskBudgetState } from "../_shared/autonomousRisk.ts";
 import { handleExchangeAction } from "../_shared/exchangeGateway.ts";
 import {
@@ -87,10 +89,24 @@ Deno.serve(async (req) => {
       status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
   }
-  if (typeof peek?.action === 'string' && peek.action.startsWith('chat_')) return handleTradingChat(req, (a, p) => runAction(a, p ?? {}));
-
   const caller = await requireAdmin(req, corsHeaders);
   if (!caller.ok) return caller.response;
+
+  // O chat de trading também exige administrador: a identidade vem do token
+  // já verificado por requireAdmin (nunca do corpo) e o limite é por usuário.
+  if (typeof peek?.action === 'string' && peek.action.startsWith('chat_')) {
+    const chatLimit = await checkRateLimit(
+      caller.userId ? `user:${caller.userId}` : 'internal',
+      { maxRequests: 30, windowMs: 60_000, keyPrefix: 'bybit-chat' },
+    );
+    if (!chatLimit.allowed) return createRateLimitResponse(chatLimit, corsHeaders);
+    const authUserId = caller.userId || ANON_USER_ID;
+    return handleTradingChat(
+      req,
+      (a, p) => runAction(a, { ...(p ?? {}), __auth_user_id: authUserId }),
+      { userId: caller.userId, internal: caller.internal },
+    );
+  }
 
   try {
     // Identidade vem somente do token verificado por requireAdmin, nunca do corpo.
@@ -133,14 +149,16 @@ Deno.serve(async (req) => {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
   } catch (error) {
+    const transientMessage = 'Serviço da corretora temporariamente indisponível. Tente novamente em instantes.';
+
     // Deterministic transient error classification
     if (error instanceof BybitTransientError) {
-      console.warn(`[TRANSIENT] ${error.code} | endpoint=${error.endpoint} host=${error.host} status=${error.httpStatus}`);
+      console.warn(`[TRANSIENT] ${error.code} | endpoint=${error.endpoint} host=${error.host} status=${error.httpStatus} | ${error.message}`);
       return new Response(JSON.stringify({
         success: false,
         transient: true,
         code: error.code,
-        error: error.message,
+        error: transientMessage,
         retryAfterMs: error.retryAfterMs,
       }), {
         status: 200, // Never 500 for transient upstream issues
@@ -158,7 +176,7 @@ Deno.serve(async (req) => {
         success: false,
         transient: true,
         code: 'BYBIT_UPSTREAM_UNAVAILABLE',
-        error: message,
+        error: transientMessage,
         retryAfterMs: 10000,
       }), {
         status: 200,
@@ -166,9 +184,19 @@ Deno.serve(async (req) => {
       });
     }
 
+    // Erros de validação/limite conhecidos podem ser mostrados ao admin;
+    // qualquer outro detalhe (SQL, upstream, stack) fica apenas no log.
+    if (error instanceof PublicError) {
+      console.warn(`[PUBLIC] ${message}`);
+      return new Response(JSON.stringify({ success: false, error: message }), {
+        status: 500,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
     // Real internal error → 500
     console.error('Bybit trading error:', error);
-    return new Response(JSON.stringify({ success: false, error: message }), {
+    return new Response(JSON.stringify({ success: false, error: 'Erro interno ao processar a solicitação.' }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
@@ -472,7 +500,7 @@ async function placeOrder(params: any) {
   const riskState = params.__risk_state as RiskBudgetState | undefined;
   if (riskState) {
     const budget = checkRiskBudget(riskState);
-    if (!budget.allowed) throw new Error(`Limite de risco: ${budget.reason}`);
+    if (!budget.allowed) throw new PublicError(`Limite de risco: ${budget.reason}`);
   }
   const {
     symbol,
@@ -782,7 +810,10 @@ async function loadRiskState(userId: string): Promise<RiskBudgetState> {
     db.from('agent_trades').select('id', { count: 'exact', head: true }).eq('user_id', userId).gte('opened_at', `${today}T00:00:00Z`),
   ]);
   const error = states.error || open.error || todayTrades.error;
-  if (error) throw new Error(`Não foi possível validar limites de risco: ${error.message}`);
+  if (error) {
+    console.error('[risk] falha ao validar limites:', error.message);
+    throw new PublicError('Não foi possível validar limites de risco.');
+  }
   const daily = (states.data ?? []).map((r: any) => Number(r.daily_pnl_pct) || 0);
   return {
     dailyPnlPct: daily.length ? Math.min(...daily) : 0,
@@ -812,7 +843,10 @@ async function loadRiskStatus(userId: string) {
   ]);
   const blocking = states.error || open.error || todayTrades.error ||
     (budgetRow.error && !missingTable(budgetRow.error) ? budgetRow.error : null);
-  if (blocking) throw new Error(`Não foi possível ler o estado de risco: ${blocking.message}`);
+  if (blocking) {
+    console.error('[risk] falha ao ler estado:', blocking.message);
+    throw new PublicError('Não foi possível ler o estado de risco.');
+  }
 
   const rows = (states.data ?? []) as any[];
   const daily = rows.map((r) => Number(r.daily_pnl_pct) || 0);
@@ -859,7 +893,7 @@ async function listExchangeKeys(userId: string) {
     .select('exchange, key_hint, created_at, updated_at')
     .eq('user_id', userId)
     .order('updated_at', { ascending: false });
-  if (error) throw new Error('Não foi possível listar as APIs salvas.');
+  if (error) throw new PublicError('Não foi possível listar as APIs salvas.');
   return {
     keys: (data ?? []).map((row: any) => ({
       exchange: row.exchange,
@@ -873,7 +907,7 @@ async function listExchangeKeys(userId: string) {
 /** Cifra e grava (ou substitui) a credencial do usuário autenticado. */
 async function saveExchangeKey(userId: string, params: any) {
   const check = validateCredentialInput(params);
-  if (!check.ok) throw new Error(check.error);
+  if (!check.ok) throw new PublicError(check.error);
   const { exchange, apiKey, apiSecret, passphrase } = check.value;
   const payloadEncrypted = await encryptCredentialPayload({ key: apiKey, secret: apiSecret, passphrase }, credentialSecret());
   const hint = credentialHint(apiKey);
@@ -885,24 +919,24 @@ async function saveExchangeKey(userId: string, params: any) {
     payload_encrypted: payloadEncrypted,
     updated_at: new Date().toISOString(),
   }, { onConflict: 'user_id,exchange' });
-  if (error) throw new Error('Não foi possível salvar a API. Tente novamente.');
+  if (error) throw new PublicError('Não foi possível salvar a API. Tente novamente.');
   return { saved: true, exchange, hint };
 }
 
 async function deleteExchangeKey(userId: string, params: any) {
   const exchange = params?.exchange;
   if (!isCredentialExchange(exchange)) {
-    throw new Error('Corretora não suportada para cadastro de API.');
+    throw new PublicError('Corretora não suportada para cadastro de API.');
   }
   const db = credentialServiceClient();
   const { error } = await db.from('exchange_credentials')
     .delete().eq('user_id', userId).eq('exchange', exchange);
-  if (error) throw new Error('Não foi possível remover a API.');
+  if (error) throw new PublicError('Não foi possível remover a API.');
   return { removed: true, exchange };
 }
 
 async function handleExchangeKeysAction(action: string, userId: string, params: any) {
-  if (!userId || userId === ANON_USER_ID) throw new Error('Sessão inválida.');
+  if (!userId || userId === ANON_USER_ID) throw new PublicError('Sessão inválida.');
   if (action === 'exchange_keys_list') return await listExchangeKeys(userId);
   if (action === 'exchange_keys_save') return await saveExchangeKey(userId, params);
   return await deleteExchangeKey(userId, params);
