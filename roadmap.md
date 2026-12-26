@@ -1,5 +1,14 @@
 # Roadmap
 
+## Identidade visual e polimento do painel (25/12/2026)
+- [x] **Tokens e superfícies** (`src/index.css`): paleta dark mais coesa (azul-carvão + verde-água), borda padrão `hsl(var(--border))` (corrige contornos herdando `currentColor`), fundo com gradientes radiais e grade técnica discreta, cartões com gradiente sutil e realce superior, scrollbar fina, foco visível e números tabulares.
+- [x] **Navegação e cabeçalho** (`Index.tsx`, `SystemStatusBar.tsx`): cabeçalho fixo no desktop com marca em destaque, abas em trilho arredondado com pílula ativa em verde-água (no mobile "Visão geral" vira "Visão" e o `aria-label` mantém o nome completo) e chips de status com ponto colorido.
+- [x] **Componentes** (`ui/card`, `ui/button`, `ui/input`, `ui/textarea`, `ui/tabs`): cartões `rounded-xl` consistentes, botões com sombra/hover refinados (ghost/outline sem azul), inputs com borda visível e foco suave.
+- [x] **Visão geral, robô e chat**: resumo da conta Bybit em colunas com divisores, títulos com ícone em chip, estados de carregamento/vazio em cartões tracejados e botão do assistente com gradiente e brilho; botões do robô quebram linha no mobile (corrige overflow de 79 px na aba Robô em 390 px).
+- [x] **Acesso**: tela de login/recuperação com a marca "AI Trading", cartão translúcido, aviso de erro em caixa e abas com estado ativo em destaque; `index.html` com `lang="pt-BR"`, título/descrição e `theme-color`.
+- [x] Validação local: `tsc`, `eslint`, 134 testes Vitest (18 arquivos), `vite build` (produção e development); prévia Playwright em desktop (1440 px) e mobile (390 px) sem overflow horizontal em todas as abas e sem erros de console próprios do app.
+- [ ] Publicação no Lovable e conferência no app publicado (pendente).
+
 ## B3: custos, relatório do paper, monitoramento do bridge e performance (25/12/2026)
 - [x] **Custos e slippage** no paper e no backtest do chat: emolumentos B3 por contrato/lado (WIN R$ 0,25; WDO R$ 0,20), corretagem 0, slippage adverso de 1 tick na saída (`b3AdverseFill`, estendido para entrada+saída no backtest), IR day trade de 20% sobre o ganho positivo. `result_brl` continua sendo o líquido; bruto, emolumentos e IR ficam gravados separados.
 - [x] **Backtest robusto**: expectativa por trade, profit factor, drawdown máximo, pior trade, % de dias positivos, desempenho por horário (BRT) e walk-forward (primeira/segunda metade) em `simulate_b3_entries` e `compare_b3_strategies`.

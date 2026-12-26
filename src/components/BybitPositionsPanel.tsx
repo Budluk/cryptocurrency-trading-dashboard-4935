@@ -240,23 +240,27 @@ export const BybitPositionsPanel = () => {
   return (
     <section aria-label="Conta e posições Bybit" className="space-y-5">
       {/* Único resumo de saldo/posições da Visão geral (P&L detalhado fica no DailyPnLSummary). */}
-      <div aria-label="Resumo da conta Bybit" className="rounded-lg border border-border bg-card/60 p-3 sm:p-4">
-        <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4 sm:gap-6">
-          <div>
-            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Saldo total · USDT</p>
-            <p className="mt-0.5 text-2xl font-semibold font-mono tabular-nums text-foreground">${totalEquity.toFixed(2)}</p>
+      <div
+        aria-label="Resumo da conta Bybit"
+        className="relative overflow-hidden rounded-xl border border-border/80 bg-gradient-to-b from-card to-card/60 p-4 shadow-[inset_0_1px_0_hsl(0_0%_100%/0.04),0_20px_44px_-32px_hsl(0_0%_0%/0.9)] sm:p-5"
+      >
+        <div className="pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-primary/55 to-transparent" aria-hidden="true" />
+        <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4 sm:gap-0">
+          <div className="sm:pr-5">
+            <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Saldo total · USDT</p>
+            <p className="mt-1 font-mono text-2xl font-semibold tracking-tight tabular-nums text-foreground sm:text-[28px] sm:leading-none">${totalEquity.toFixed(2)}</p>
           </div>
-          <div>
-            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Disponível</p>
-            <p className="mt-0.5 text-base font-semibold font-mono tabular-nums text-success">${totalAvailableBalance.toFixed(2)}</p>
+          <div className="border-border/60 sm:border-l sm:px-5">
+            <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Disponível</p>
+            <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-success sm:text-xl">${totalAvailableBalance.toFixed(2)}</p>
           </div>
-          <div>
-            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Carteira</p>
-            <p className="mt-0.5 text-base font-semibold font-mono tabular-nums text-foreground">${totalWalletBalance.toFixed(2)}</p>
+          <div className="border-t border-border/50 pt-3 sm:border-l sm:border-t-0 sm:px-5 sm:pt-0">
+            <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Carteira</p>
+            <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground sm:text-xl">${totalWalletBalance.toFixed(2)}</p>
           </div>
-          <div>
-            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Posições abertas</p>
-            <p className="mt-0.5 text-base font-semibold tabular-nums text-foreground">{positions?.length || 0}</p>
+          <div className="border-t border-border/50 pt-3 sm:border-l sm:border-t-0 sm:px-5 sm:pr-0 sm:pt-0">
+            <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Posições abertas</p>
+            <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground sm:text-xl">{positions?.length || 0}</p>
           </div>
         </div>
       </div>
@@ -264,8 +268,10 @@ export const BybitPositionsPanel = () => {
       {/* Cabeçalho da lista: sem contadores/P&L duplicados do resumo e do DailyPnLSummary. */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h3 className="flex min-h-9 items-center gap-2 text-lg font-semibold sm:text-xl">
-            <Activity className="h-5 w-5 text-primary" aria-hidden="true" />
+          <h3 className="flex min-h-9 items-center gap-2.5 text-lg font-semibold sm:text-xl">
+            <span className="grid h-8 w-8 place-items-center rounded-lg bg-primary/10 text-primary ring-1 ring-primary/20" aria-hidden="true">
+              <Activity className="h-4 w-4" />
+            </span>
             Posições abertas
           </h3>
           {bybitUnstable && (
@@ -304,13 +310,16 @@ export const BybitPositionsPanel = () => {
       </div>
 
       {isLoading ? (
-        <div className="text-center py-8">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mx-auto mb-4"></div>
-          <p className="text-muted-foreground">Carregando posições da Bybit...</p>
+        <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border/70 bg-card/30 py-10 text-center">
+          <div className="h-9 w-9 animate-spin rounded-full border-2 border-primary/20 border-t-primary" aria-hidden="true"></div>
+          <p className="text-sm text-muted-foreground">Carregando posições da Bybit...</p>
         </div>
       ) : !positions || positions.length === 0 ? (
-        <div className="text-center py-8 border-b border-border">
-          <p className="text-lg font-semibold text-muted-foreground mb-2">
+        <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border/70 bg-card/30 px-4 py-10 text-center">
+          <span className="mb-3 grid h-10 w-10 place-items-center rounded-xl bg-secondary/60 text-muted-foreground ring-1 ring-border/70" aria-hidden="true">
+            <Activity className="h-5 w-5" />
+          </span>
+          <p className="mb-1 text-base font-semibold text-foreground">
             Nenhuma posição aberta
           </p>
           <p className="text-sm text-muted-foreground">

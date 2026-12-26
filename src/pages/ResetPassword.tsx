@@ -47,10 +47,14 @@ const ResetPassword = () => {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background p-4">
-      <Card className="w-full max-w-sm">
-        <CardHeader>
-          <CardTitle>Criar nova senha</CardTitle>
+    <div className="trading-workspace relative isolate flex min-h-screen items-center justify-center overflow-hidden px-4 py-10">
+      <div
+        className="pointer-events-none absolute left-1/2 top-[-9rem] z-0 h-80 w-[36rem] max-w-[140vw] -translate-x-1/2 rounded-full bg-primary/15 blur-3xl"
+        aria-hidden="true"
+      />
+      <Card className="relative z-10 w-full max-w-sm border-border/80 bg-card/85 shadow-[0_32px_80px_-32px_hsl(0_0%_0%/0.95)] backdrop-blur-xl">
+        <CardHeader className="space-y-1.5">
+          <CardTitle className="text-2xl tracking-tight">Criar nova senha</CardTitle>
           <CardDescription>
             {ready ? "Digite sua nova senha." : "Abra esta página pelo link enviado ao seu e-mail."}
           </CardDescription>

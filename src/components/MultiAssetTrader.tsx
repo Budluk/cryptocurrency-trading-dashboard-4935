@@ -2321,18 +2321,18 @@ export const MultiAssetTrader = () => {
         </div>
 
         {/* Controls */}
-        <div className="flex gap-2 mb-4">
+        <div className="mb-4 flex flex-wrap gap-2">
           {!isRunning ? (
             <>
-              <Button onClick={startTrading} className="flex-1" size="lg">
+              <Button onClick={startTrading} className="w-full sm:w-auto sm:flex-1" size="lg">
                 <Play className="h-5 w-5 mr-2" />Iniciar robô
               </Button>
               {isDemoMode && (
-                <Button onClick={() => void analyzeAndTrade()} variant="secondary" size="lg">
+                <Button onClick={() => void analyzeAndTrade()} variant="secondary" size="lg" className="min-w-0 flex-1 sm:flex-none">
                   <Zap className="h-5 w-5 mr-2" />Rodar 1 ciclo
                 </Button>
               )}
-              <Button onClick={resetBankroll} variant="outline" size="lg">Reset</Button>
+              <Button onClick={resetBankroll} variant="outline" size="lg" className="shrink-0">Reset</Button>
             </>
           ) : (
             <Button onClick={stopTrading} variant="destructive" className="w-full" size="lg">

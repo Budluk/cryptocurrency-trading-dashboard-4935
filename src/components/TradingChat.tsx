@@ -196,9 +196,9 @@ export function TradingChat() {
   return (
     <>
       <Button onClick={() => setOpen(true)} size="lg" aria-label="Abrir chat de trading"
-        className="fixed bottom-5 right-5 z-50 h-14 w-14 rounded-full shadow-lg p-0">
+        className="fixed bottom-5 right-5 z-50 h-14 w-14 rounded-full border border-primary/40 bg-[linear-gradient(135deg,hsl(var(--primary))_0%,hsl(184_75%_42%)_100%)] p-0 text-primary-foreground shadow-[0_18px_40px_-12px_hsl(var(--primary)/0.75)] ring-4 ring-primary/15 hover:scale-105 hover:brightness-110 active:scale-95">
         <MessageSquare className="h-6 w-6" />
-        {apiAlert && <span className="absolute top-1 right-1 h-3 w-3 rounded-full bg-destructive" />}
+        {apiAlert && <span className="absolute right-0.5 top-0.5 h-3.5 w-3.5 rounded-full border-2 border-card bg-destructive" />}
       </Button>
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetContent className="w-full sm:max-w-md flex flex-col p-0 gap-0">
