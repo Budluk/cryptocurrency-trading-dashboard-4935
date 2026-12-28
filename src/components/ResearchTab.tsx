@@ -11,6 +11,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ChevronDown, Loader2, Save, Search, ShieldAlert, FlaskConical } from "lucide-react";
 import { toast } from "sonner";
+import { useIsAdmin } from "@/hooks/useIsAdmin";
 
 type Ficha = Record<string, unknown> & { titulo?: string };
 type Msg = { role: "user" | "assistant"; content: string; ficha?: Ficha | null; aviso?: string | null };
@@ -117,6 +118,7 @@ function FichaView({ ficha, onSave, saving }: { ficha: Ficha; onSave: () => void
 }
 
 export default function ResearchTab() {
+  const { isAdmin } = useIsAdmin();
   const [messages, setMessages] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
   const [urls, setUrls] = useState(["", "", ""]);
@@ -134,11 +136,12 @@ export default function ResearchTab() {
     if (!error && data) setLeads(data as Lead[]);
   }, []);
 
-  useEffect(() => { loadLeads(); }, [loadLeads]);
+  // Leads são admin-only (RLS); não consulta enquanto não confirmar o papel.
+  useEffect(() => { if (isAdmin === true) loadLeads(); }, [isAdmin, loadLeads]);
 
   const send = async () => {
     const message = input.trim();
-    if (!message || loading) return;
+    if (!message || loading || isAdmin !== true) return;
     if (message.length > 5000) { toast.error("Mensagem excede 5.000 caracteres."); return; }
     const cleanUrls = urls.map((u) => u.trim()).filter(Boolean);
     const history = messages.slice(-10).map((m) => ({ role: m.role, content: m.content }));
@@ -176,6 +179,42 @@ export default function ResearchTab() {
     if (error) { toast.error(`Falha ao atualizar: ${error.message}`); return; }
     setLeads((prev) => prev.map((l) => (l.id === id ? { ...l, status } : l)));
   };
+
+  if (isAdmin === null) {
+    return (
+      <Card className="border-border/70 bg-card/60">
+        <CardContent role="status" className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" /> Verificando acesso…
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (isAdmin === false) {
+    return (
+      <Card className="border-border/70 bg-card/60">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2.5 text-lg font-semibold">
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-warning/10 text-warning ring-1 ring-warning/30" aria-hidden="true">
+              <ShieldAlert className="h-5 w-5" />
+            </span>
+            <span>Pesquisa de estratégias</span>
+          </CardTitle>
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            Pesquisa web, matérias, repositórios do GitHub e transcrições do YouTube. Somente leitura: não executa ordens.
+          </p>
+        </CardHeader>
+        <CardContent>
+          <Alert>
+            <ShieldAlert className="h-4 w-4" />
+            <AlertDescription className="text-sm">
+              Restrito a administradores. Entre com uma conta de administrador para usar a pesquisa e os leads de estratégia.
+            </AlertDescription>
+          </Alert>
+        </CardContent>
+      </Card>
+    );
+  }
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">

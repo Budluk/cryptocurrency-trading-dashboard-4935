@@ -24,10 +24,13 @@ import {
   writeB3NotifyOn, writeB3SoundOn,
 } from '@/lib/b3Alerts';
 import {
+  b3PushSupport, hasB3PushSubscription, subscribeB3Push, unsubscribeB3Push,
+} from '@/lib/b3Push';
+import {
   claimB3Signal, closeB3PaperTrade, deleteB3PaperTrade, insertB3PaperTrade, listB3PaperTrades,
 } from '@/lib/b3PaperRemote';
 import { signalFreshness } from '@/lib/dataFreshness';
-import { ArrowUpRight, ArrowDownRight, RefreshCw, FlaskConical, Wallet, PlayCircle, X, Bell, BellOff, BellRing, BarChart3, Download } from 'lucide-react';
+import { ArrowUpRight, ArrowDownRight, RefreshCw, FlaskConical, Wallet, PlayCircle, X, Bell, BellOff, BellRing, Smartphone, BarChart3, Download } from 'lucide-react';
 
 // Gráficos e notícias carregam sob demanda quando o painel B3 fica visível.
 const B3LiveCharts = lazy(() => import('@/components/B3LiveCharts').then((mod) => ({ default: mod.B3LiveCharts })));
@@ -161,6 +164,9 @@ export const B3Panel = () => {
   const [capital, setCapital] = useState(readCapital);
   const [soundOn, setSoundOn] = useState(readB3SoundOn);
   const [notifyOn, setNotifyOn] = useState(readB3NotifyOn);
+  // Web Push (app fechado): assinatura do navegador + linha em push_subscriptions.
+  const [pushOn, setPushOn] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
   // Filtros e expansão do relatório do paper.
   const [filterAsset, setFilterAsset] = useState<'all' | B3Asset>('all');
   const [filterOutcome, setFilterOutcome] = useState<'all' | 'target' | 'stop' | 'manual'>('all');
@@ -178,6 +184,14 @@ export const B3Panel = () => {
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 15_000);
     return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    hasB3PushSubscription()
+      .then((on) => { if (alive) setPushOn(on); })
+      .catch(() => { /* sem service worker/Push API: botão tenta e explica */ });
+    return () => { alive = false; };
   }, []);
 
   // O servidor é a fonte principal; o navegador guarda um espelho de apoio.
@@ -243,7 +257,7 @@ export const B3Panel = () => {
     });
     if (soundOn) playB3Beep('signal');
     // Notificação do navegador só faz sentido com a aba em segundo plano;
-    // com o app fechado seria preciso Web Push (servidor/VAPID), não disponível.
+    // com o app fechado o aviso vem pelo Web Push do webhook (botão ao lado).
     if (notifyOn && b3TabHidden()) {
       showB3BrowserNotification(
         `Sinal B3 · ${B3_ASSETS[asset].name}`,
@@ -370,12 +384,66 @@ export const B3Panel = () => {
       persistNotify(true);
       toast({
         title: 'Notificações do navegador ativadas',
-        description: 'Um sinal novo e utilizável avisa quando a aba fica em segundo plano. Com o app fechado não há envio.',
+        description: 'Um sinal novo e utilizável avisa quando a aba fica em segundo plano. Para avisos com o app fechado, ative o Web Push ao lado.',
       });
     } catch {
       persistNotify(false);
       toast({ title: 'Não foi possível pedir permissão de notificação', variant: 'destructive' });
     }
+  };
+
+  const togglePush = async () => {
+    if (pushBusy) return;
+    if (pushOn) {
+      setPushBusy(true);
+      const ok = await unsubscribeB3Push();
+      setPushBusy(false);
+      if (ok) {
+        setPushOn(false);
+        toast({ title: 'Avisos Web Push desativados', description: 'Este navegador não recebe mais avisos de sinal B3 com o app fechado.' });
+      } else {
+        toast({ title: 'Não foi possível desativar o Web Push', variant: 'destructive' });
+      }
+      return;
+    }
+    const support = b3PushSupport();
+    if (support !== 'ready') {
+      const description = support === 'unsupported'
+        ? 'Este navegador não suporta Web Push (service worker + Push API). O aviso no painel e o bipe continuam funcionando.'
+        : support === 'insecure'
+          ? 'Web Push exige HTTPS (ou localhost). Abra o app publicado para ativar.'
+          : 'Web Push não configurado neste build: falta a chave pública VITE_VAPID_PUBLIC_KEY e as variáveis VAPID na edge function.';
+      toast({ title: 'Web Push indisponível', description, variant: 'destructive' });
+      return;
+    }
+    setPushBusy(true);
+    const result = await subscribeB3Push();
+    setPushBusy(false);
+    if (result === 'subscribed') {
+      setPushOn(true);
+      toast({
+        title: 'Avisos Web Push ativados',
+        description: 'Sinais B3 gravados pelo webhook chegam mesmo com o app fechado. Stops e saídas do paper continuam sendo avaliados no navegador.',
+      });
+      return;
+    }
+    if (result === 'denied') {
+      toast({
+        title: 'Permissão de notificação não concedida',
+        description: 'Libere as notificações para este site nas configurações do navegador.',
+        variant: 'destructive',
+      });
+      return;
+    }
+    if (result === 'store-error') {
+      toast({
+        title: 'Não foi possível salvar a inscrição do Web Push',
+        description: 'Confira se a migration push_subscriptions foi aplicada no Supabase.',
+        variant: 'destructive',
+      });
+      return;
+    }
+    toast({ title: 'Não foi possível ativar o Web Push', variant: 'destructive' });
   };
 
   const changeCapital = (value: string) => {
@@ -717,6 +785,17 @@ export const B3Panel = () => {
             onClick={() => void toggleNotifications()}
           >
             {notifyOn ? <BellRing className="h-4 w-4 text-primary" /> : <Bell className="h-4 w-4 text-muted-foreground" />}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={pushOn ? 'Desativar avisos Web Push (app fechado)' : 'Ativar avisos Web Push (app fechado)'}
+            aria-pressed={pushOn}
+            title={pushOn ? 'Desativar avisos Web Push (app fechado)' : 'Ativar avisos Web Push (app fechado)'}
+            disabled={pushBusy}
+            onClick={() => void togglePush()}
+          >
+            <Smartphone className={`h-4 w-4 ${pushOn ? 'text-primary' : 'text-muted-foreground'}`} />
           </Button>
           <Button
             variant="outline"

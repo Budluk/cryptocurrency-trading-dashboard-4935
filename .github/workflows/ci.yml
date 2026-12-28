@@ -149,10 +149,15 @@ jobs:
           cd supabase/functions/bybit-trading
           bun test hmacSignature.test.ts
 
-      - name: Run B3 webhook authentication tests
+      - name: Run B3 webhook authentication and handler tests
         run: |
           cd supabase/functions/tradingview-webhook
-          bun test b3Authentication.test.ts
+          bun test b3Authentication.test.ts handler.test.ts
+
+      - name: Run Web Push tests
+        run: |
+          cd supabase/functions/_shared
+          bun test webPush.test.ts
 
       - name: Run CORS and URL safety tests
         run: |

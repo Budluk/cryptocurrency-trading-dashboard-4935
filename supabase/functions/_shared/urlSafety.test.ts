@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   assertPublicHttpUrl,
+  createDohResolver,
   isPrivateIPv4,
   isPublicHttpUrl,
   isPublicIPv4,
@@ -171,5 +172,54 @@ describe('[urlSafety] resolução DNS e redirects', () => {
     })).toEqual(['93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946']);
     expect(parseDohAddresses(null)).toEqual([]);
     expect(parseDohAddresses({ Answer: 'x' })).toEqual([]);
+  });
+});
+
+describe('[urlSafety] DoH com fallback Cloudflare → Google', () => {
+  test('usa o Google quando o Cloudflare falha (HTTP ou rede)', async () => {
+    for (const cloudflareFailure of ['http', 'network'] as const) {
+      const seen: string[] = [];
+      const fetchImpl: FetchLike = async (url) => {
+        seen.push(url);
+        if (url.startsWith('https://cloudflare-dns.com/')) {
+          if (cloudflareFailure === 'http') return new Response('indisponível', { status: 503 });
+          throw new Error('timeout');
+        }
+        return new Response(JSON.stringify({
+          Answer: [{ type: 1, data: '93.184.216.34' }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      };
+      const resolve = createDohResolver(fetchImpl);
+      await expect(resolve('exemplo.com', 'A')).resolves.toEqual(['93.184.216.34']);
+      expect(seen[0]).toContain('cloudflare-dns.com');
+      expect(seen[1]).toBe('https://dns.google/resolve?name=exemplo.com&type=A');
+    }
+  });
+
+  test('não consulta o Google quando o Cloudflare responde', async () => {
+    const seen: string[] = [];
+    const fetchImpl: FetchLike = async (url) => {
+      seen.push(url);
+      return new Response(JSON.stringify({ Answer: [] }), { status: 200 });
+    };
+    await expect(createDohResolver(fetchImpl)('vazio.example', 'AAAA')).resolves.toEqual([]);
+    expect(seen).toHaveLength(1);
+  });
+
+  test('falha fechado quando os dois provedores falham', async () => {
+    const fetchImpl: FetchLike = async () => { throw new Error('rede fora'); };
+    const resolve = createDohResolver(fetchImpl);
+    await expect(assertPublicHttpUrl('https://exemplo.com/', resolve)).rejects.toThrow(UnsafeUrlError);
+  });
+
+  test('fallback também barra IP privado devolvido pelo Google', async () => {
+    const fetchImpl: FetchLike = async (url) => {
+      if (url.startsWith('https://cloudflare-dns.com/')) return new Response('erro', { status: 502 });
+      return new Response(JSON.stringify({ Answer: [{ type: 1, data: '10.0.0.7' }] }), { status: 200 });
+    };
+    let called = 0;
+    const f: FetchLike = async () => { called += 1; return new Response('não deveria buscar'); };
+    await expect(safeFetch('https://interno.example/', { resolve: createDohResolver(fetchImpl), fetchImpl: f })).rejects.toThrow(UnsafeUrlError);
+    expect(called).toBe(0);
   });
 });

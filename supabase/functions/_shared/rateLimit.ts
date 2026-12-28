@@ -1,5 +1,14 @@
-// Rate limiting middleware for Deno edge functions
-// Uses Deno.Kv (built-in, no external deps)
+// Rate limiting middleware for Deno edge functions.
+//
+// Ordem de preferência:
+// 1. RPC Postgres `public.consume_rate_limit` via PostgREST com a chave de
+//    serviço (distribuído entre isolates; migration 20261227120000_rate_limit.sql).
+// 2. `Deno.Kv` quando passado explicitamente pelo chamador.
+// 3. Memória do isolate (fallback quando o RPC não está configurado ou falha).
+//
+// O fallback em memória é fail-open deliberado: uma indisponibilidade do banco
+// não deve derrubar o chat/painel inteiro, mas o limite passa a valer só por
+// isolate enquanto durar a falha (o erro é logado sem segredos).
 
 export interface RateLimitConfig {
   maxRequests: number;
@@ -14,6 +23,17 @@ export interface RateLimitResult {
   totalRequests: number;
 }
 
+export interface DistributedRateLimit {
+  url: string;
+  serviceRoleKey: string;
+}
+
+export interface RateLimitOptions {
+  /** `null` força o modo em memória; omitido resolve pelas variáveis de ambiente. */
+  distributed?: DistributedRateLimit | null;
+  fetchImpl?: typeof fetch;
+}
+
 const DEFAULT_CONFIG: RateLimitConfig = {
   maxRequests: 30,
   windowMs: 60_000, // 1 minute
@@ -23,10 +43,79 @@ const DEFAULT_CONFIG: RateLimitConfig = {
 const MAX_WINDOW_MS = 10 * 60_000;
 const MEMORY_MAX_KEYS = 5_000;
 const MEMORY_PRUNE_EVERY = 200;
+const RPC_TIMEOUT_MS = 2_500;
 
 // In-memory fallback for environments without KV
 const memoryStore = new Map<string, number[]>();
 let memoryCalls = 0;
+
+function readEnv(name: string): string | undefined {
+  const deno = (globalThis as {
+    Deno?: { env?: { get?: (key: string) => string | undefined } };
+  }).Deno;
+  try {
+    return deno?.env?.get?.(name)?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Configuração distribuída a partir do ambiente do Edge Runtime (nunca logada). */
+export function distributedRateLimitFromEnv(): DistributedRateLimit | null {
+  const url = readEnv('SUPABASE_URL');
+  const serviceRoleKey = readEnv('SUPABASE_SERVICE_ROLE_KEY');
+  if (!url || !serviceRoleKey) return null;
+  return { url: url.replace(/\/+$/, ''), serviceRoleKey };
+}
+
+/** Converte a linha devolvida por `consume_rate_limit` (objeto ou array). */
+export function parseDistributedRateLimit(payload: unknown): RateLimitResult | null {
+  const row = Array.isArray(payload) ? payload[0] : payload;
+  if (!row || typeof row !== 'object') return null;
+  const r = row as Record<string, unknown>;
+  if (typeof r.allowed !== 'boolean') return null;
+  const remaining = Number(r.remaining);
+  const resetTime = Number(r.reset_time);
+  const totalRequests = Number(r.total_requests);
+  if (![remaining, resetTime, totalRequests].every(Number.isFinite)) return null;
+  return {
+    allowed: r.allowed,
+    remaining: Math.max(0, Math.floor(remaining)),
+    resetTime,
+    totalRequests: Math.max(0, Math.floor(totalRequests)),
+  };
+}
+
+async function consumeDistributed(
+  distributed: DistributedRateLimit,
+  key: string,
+  windowMs: number,
+  maxRequests: number,
+  fetchImpl: typeof fetch,
+): Promise<RateLimitResult | null> {
+  try {
+    const baseUrl = distributed.url.replace(/\/+$/, '');
+    const res = await fetchImpl(`${baseUrl}/rest/v1/rpc/consume_rate_limit`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: distributed.serviceRoleKey,
+        Authorization: `Bearer ${distributed.serviceRoleKey}`,
+      },
+      body: JSON.stringify({ p_key: key, p_window_ms: windowMs, p_max: maxRequests }),
+      signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      try { await res.body?.cancel(); } catch { /* corpo descartado */ }
+      console.warn(`[rateLimit] RPC indisponível (HTTP ${res.status}); usando memória do isolate`);
+      return null;
+    }
+    return parseDistributedRateLimit(await res.json());
+  } catch {
+    console.warn('[rateLimit] RPC indisponível; usando memória do isolate');
+    return null;
+  }
+}
 
 // FNV-1a de 32 bits (duas sementes → 64 bits em hexadecimal). Só serve para
 // derivar um identificador pseudônimo e estável a partir do token; o token em
@@ -60,13 +149,26 @@ function pruneMemory(now: number): void {
 export async function checkRateLimit(
   identifier: string,
   config: Partial<RateLimitConfig> = {},
-  kv?: Deno.Kv
+  kv?: Deno.Kv,
+  options: RateLimitOptions = {},
 ): Promise<RateLimitResult> {
   const { maxRequests, windowMs, keyPrefix } = { ...DEFAULT_CONFIG, ...config };
   const window = Math.min(Math.max(1, windowMs), MAX_WINDOW_MS);
   const key = `${keyPrefix}:${identifier}`;
   const now = Date.now();
   const windowStart = now - window;
+
+  if (!kv) {
+    const distributed = options.distributed === undefined
+      ? distributedRateLimitFromEnv()
+      : options.distributed;
+    if (distributed) {
+      const result = await consumeDistributed(
+        distributed, key, window, maxRequests, options.fetchImpl ?? fetch,
+      );
+      if (result) return result;
+    }
+  }
 
   let requests: number[];
 

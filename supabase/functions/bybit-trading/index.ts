@@ -588,8 +588,13 @@ async function placeOrder(params: any) {
       const stopResult = await setTradingStop(stopParams);
       return { ...orderResult, stopResult };
     } catch (e) {
+      // A ordem já foi enviada; o detalhe do erro fica no log do servidor e o
+      // cliente recebe apenas um aviso genérico (sem retMsg/URLs do upstream).
       console.error('Trading stop error:', e);
-      return { ...orderResult, stopResult: { error: (e as Error)?.message ?? String(e) } };
+      return {
+        ...orderResult,
+        stopResult: { error: 'Ordem enviada, mas não foi possível configurar stop/alvo automaticamente. Confira a posição no painel.' },
+      };
     }
   }
 

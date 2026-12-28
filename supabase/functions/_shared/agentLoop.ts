@@ -7,6 +7,7 @@
 // - agent_daily (00:00 UTC): recalcula o desempenho das últimas 24h por usuário,
 //   registra a rotina e prepara o kill switch se o drawdown atingir -2%.
 import { aiFetch } from './aiRouter.ts';
+import { publicErrorMessage } from './publicError.ts';
 import { AUTONOMOUS_SYSTEM_PROMPT } from './autonomousPrompt.ts';
 import { guardFromState, dailyReview, isDailyWindow, type AgentStateRow, type AgentTradeRow } from './autonomousAgent.ts';
 import { reconcileSymbolExits } from './agentExits.ts';
@@ -232,7 +233,9 @@ export async function runAgentLoop(db: Db, opts: LoopOptions = {}) {
         reconciliationErrors: exits.errors,
       });
     } catch (e) {
-      results.push({ symbol, status: 'error', error: (e as Error).message });
+      // Detalhe (ex.: retMsg da Bybit) fica só no log do servidor; o retorno é administrativo.
+      console.error(`[agentLoop] falha ao processar ${symbol}:`, e);
+      results.push({ symbol, status: 'error', error: publicErrorMessage(e, 'Falha ao processar o símbolo') });
     }
   }
 
@@ -294,6 +297,7 @@ export async function runAgentDaily(db: Db, opts: LoopOptions = {}) {
 
     return { action: 'agent_daily', at: now.toISOString(), dryRun, writesSkipped: dryRun, reviews };
   } catch (e) {
-    return { action: 'agent_daily', error: (e as Error).message, at: now.toISOString(), dryRun };
+    console.error('[agentLoop] falha na rotina diária:', e);
+    return { action: 'agent_daily', error: publicErrorMessage(e, 'Falha na rotina diária do agente'), at: now.toISOString(), dryRun };
   }
 }

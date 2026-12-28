@@ -357,7 +357,28 @@ Detalhes de `verify_jwt` (importante para os testes):
 | `bybit-trading` | `true` | exige `Authorization: Bearer <anon key>` |
 | `ai-market-analysis` | `true` | exige `Authorization`; recebe as actions `research*`, `agent_loop`, `agent_daily` |
 | `tradingview-webhook` | `false` | autentica por HMAC v1 do canal B3 (`X-B3-Timestamp` + `X-B3-Signature`); somente sinais |
-| `ai-signal-gateway` | `false` | interno, rate limit 60 req/min |
+| `ai-signal-gateway` | `true` | interno, rate limit 60 req/min; o frontend envia o JWT do usuário e `ai-market-analysis` chama com service role — os dois passam pelo `requireAdmin` |
+| `ml-adaptive-learning` | `true` | já usa `requireAdmin`; chamado com JWT de admin ou service role |
+
+### 3b. Pendente de deploy manual (27/12/2026): segurança, auditoria e Web Push
+
+> Nada desta rodada foi publicado pelo agente. Faça **um por vez**; um deploy em lote pode falhar com `function.max_count` no plano free.
+
+1. Aplicar no **SQL Editor** (nesta ordem; todas aditivas e idempotentes):
+   - `supabase/migrations/20261227120000_rate_limit.sql` — `rate_limit_buckets` + RPC `consume_rate_limit` (rate limit distribuído; sem ela o limitador cai na memória do isolate, sem quebrar nada).
+   - `supabase/migrations/20261227120100_b3_webhook_events.sql` — auditoria admin-only do webhook B3 (o webhook funciona sem ela; só não há histórico).
+   - `supabase/migrations/20261227120200_push_subscriptions.sql` — inscrições Web Push por usuário + RPCs `register_push_subscription` / `unregister_push_subscription`.
+2. (Opcional, só para Web Push) gerar o par VAPID **na sua máquina**, sem colar a chave privada no chat:
+   `npx web-push generate-vapid-keys`. Guardar a pública em `VITE_VAPID_PUBLIC_KEY` (build do frontend/Lovable) e cadastrar `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` e `VAPID_SUBJECT=mailto:...` nos Secrets das Edge Functions.
+3. Publicar as funções alteradas, uma por vez, e após cada uma rodar a sonda anônima (deve retornar 401):
+   `npx supabase functions deploy bybit-trading --remote=uohdpxkfgxmtlosnmspf --use-api --yes`
+   `npx supabase functions deploy ai-market-analysis --remote=uohdpxkfgxmtlosnmspf --use-api --yes`
+   `npx supabase functions deploy tradingview-webhook --remote=uohdpxkfgxmtlosnmspf --use-api --yes`
+   `npx supabase functions deploy ai-signal-gateway --remote=uohdpxkfgxmtlosnmspf --use-api --yes`
+   `npx supabase functions deploy ml-adaptive-learning --remote=uohdpxkfgxmtlosnmspf --use-api --yes`
+   (o deploy de `ai-signal-gateway`/`ml-adaptive-learning` passa a aplicar `verify_jwt = true` do `config.toml`).
+4. Conferir no painel **Observabilidade → Saúde das funções**: `ai-market-analysis`, `bybit-trading` e `tradingview-webhook` (aba **Webhook B3** mostra gravado/ignorado/rejeitado/erro e "migration pendente" se a tabela faltar).
+5. Web Push: abrir o app publicado por HTTPS com sessão admin, clicar no ícone de celular no cabeçalho do painel B3 e aceitar notificações; confirmar uma linha em `push_subscriptions` (só o próprio usuário lê via RLS; `anon` não acessa). Sem `VITE_VAPID_PUBLIC_KEY` o botão apenas explica que está indisponível. O aviso cobre **sinais B3 gravados pelo webhook**; stops/saídas do paper seguem avaliados no navegador e não disparam push com o app fechado.
 
 A pasta `supabase/functions/_shared/` **não é deployada à parte** — é empacotada junto em cada função.
 Se você mexeu em qualquer outra função (`ml-adaptive-learning`, `ai-comprehensive-analysis`, `market-intelligence`, `sentiment-analysis`, `ai-trading-intelligence`, `order-flow-analysis`, `portfolio-rebalancer`, `ml-auto-corrector`), redesploye também.
@@ -408,6 +429,7 @@ supabase secrets set `
 | `LOVABLE_API_KEY` | fallback final do `aiRouter`, chat (`google/gemini-3.8-flash`), `ai-market-analysis`, `ai-comprehensive-analysis`, `ai-trading-intelligence`, `ml-auto-corrector` | **sim — sem ela o chat não responde** |
 | `GITHUB_TOKEN` | `researchAgent` e `tradingChat` (API do GitHub) | recomendado; sem token o limite é 60 req/h |
 | `B3_WEBHOOK_SECRET` | `tradingview-webhook` (HMAC do canal B3) | sim, para sinais B3; no Actions é opcional (smoke pula o teste assinado) |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | `tradingview-webhook` (Web Push RFC 8291/8292; `VAPID_SUBJECT` é `mailto:` ou `https://`) | opcional; sem elas o webhook apenas não envia push. A pública é a mesma de `VITE_VAPID_PUBLIC_KEY` no frontend; a privada nunca vai para o `.env` do Vite |
 | `<ID>_API_KEY` / `<ID>_API_SECRET` / `<ID>_API_PASSPHRASE` | roteador multi-exchange em `bybit-trading` | só se quiser ordens reais na venue; `BINANCE_ENABLE_LIVE` e equivalentes permanecem desligados |
 
 > Segredos com espaços ou `=` no valor precisam de aspas (PowerShell: use aspas duplas, como acima).

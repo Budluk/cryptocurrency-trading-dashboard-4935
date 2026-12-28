@@ -295,7 +295,11 @@ export async function webSearchFetch(query: string): Promise<string> {
     const answer = data?.choices?.[0]?.message?.content ?? '';
     const citations = Array.isArray(data?.citations) ? `\nFontes: ${data.citations.join(', ')}` : '';
     return (answer + citations).slice(0, 8000) || 'Sem resultados.';
-  } catch (e) { return `Busca falhou: ${(e as Error).message}`; }
+  } catch {
+    // Detalhe do upstream (URL, mensagem de rede) fica fora do texto da ferramenta.
+    console.warn('[aiRouter] web search request failed');
+    return 'Busca web indisponível no momento. Tente novamente mais tarde ou use as outras ferramentas de leitura.';
+  }
 }
 
 // Snapshot somente-leitura para observabilidade (action `ai_status`).

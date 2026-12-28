@@ -73,6 +73,12 @@ export async function installFakeSession(page: Page): Promise<void> {
     }),
   );
 
+  // A sessão sintética representa a conta admin de teste: o gate visual do
+  // chat/pesquisa consulta has_role via RPC. Vem antes da rota genérica.
+  await page.route("**/rest/v1/rpc/has_role*", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: "true" }),
+  );
+
   // Leituras e escritas do painel: respostas vazias evitam 401 no console.
   await page.route("**/rest/v1/**", (route) => {
     const method = route.request().method();

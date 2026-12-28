@@ -352,9 +352,24 @@ export const B3LiveCharts = () => {
               </p>
               <p className="opacity-90">
                 {bridgeStatus === 'sem-dados'
-                  ? 'Confira se o Profit Pro está aberto e logado, se o RTD está ativo e se o bridge local (tools/profit-rtd-bridge) está rodando.'
-                  : 'Cotações e candles podem estar desatualizados. Verifique o Profit Pro (aberto, logado e com RTD ativo) e o bridge local; o aviso também pode chegar por Telegram/webhook se configurado no bridge.'}
+                  ? 'Nenhuma cotação recente do bridge chegou ainda. Siga o checklist para reconectar; o TradingView continua disponível como alternativa.'
+                  : 'Cotações e candles podem estar desatualizados. Siga o checklist para reconectar; o aviso também pode chegar por Telegram/webhook se configurado no bridge.'}
               </p>
+              <ol
+                aria-label="Checklist para reconectar o bridge do Profit Pro"
+                className="list-decimal space-y-0.5 pl-4 pt-0.5 opacity-90 marker:font-semibold"
+              >
+                <li>Abra o Profit Pro e faça login; deixe o RTD ativo no contrato vigente (WIN/WDO).</li>
+                <li>
+                  Rode <code className="rounded bg-background/50 px-1">tools\profit-rtd-bridge\build.cmd</code> uma vez e depois{' '}
+                  <code className="rounded bg-background/50 px-1">run.cmd</code>; o bridge grava o heartbeat a cada ~30 s.
+                </li>
+                <li>Clique em <strong>Testar reconexão</strong> e aguarde até 30 s para o primeiro heartbeat aparecer.</li>
+                <li>
+                  Opcional: configure Telegram ou webhook no <code className="rounded bg-background/50 px-1">bridge.env</code> e rode{' '}
+                  <code className="rounded bg-background/50 px-1">run.cmd --test-alert</code> para avisos com o painel fechado.
+                </li>
+              </ol>
             </div>
           </div>
           <Button

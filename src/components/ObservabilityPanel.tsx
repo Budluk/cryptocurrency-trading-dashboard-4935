@@ -22,6 +22,43 @@ type ProviderHealth = {
   circuitOpen: boolean; failures: number; rateLimited: boolean;
 };
 
+type WebhookEvent = {
+  id: string;
+  created_at: string;
+  outcome: string;
+  reason: string | null;
+  symbol: string | null;
+  side: string | null;
+  http_status: number;
+};
+
+const WEBHOOK_OUTCOME_LABEL: Record<string, string> = {
+  recorded: "gravado",
+  ignored: "ignorado",
+  rejected: "rejeitado",
+  error: "erro",
+};
+
+const webhookOutcomeLabel = (outcome: string) => WEBHOOK_OUTCOME_LABEL[outcome] ?? outcome;
+
+function FunctionHealth({ label, state, detail }: { label: string; state: "ok" | "warn" | "error" | "pending"; detail: string }) {
+  const icon = state === "ok"
+    ? <CheckCircle2 className="h-4 w-4 text-success" aria-hidden="true" />
+    : state === "warn"
+      ? <AlertTriangle className="h-4 w-4 text-warning" aria-hidden="true" />
+      : state === "error"
+        ? <CircleSlash className="h-4 w-4 text-destructive" aria-hidden="true" />
+        : <Server className="h-4 w-4 text-muted-foreground" aria-hidden="true" />;
+  return (
+    <div className="flex items-center gap-2 rounded-lg border border-border/50 bg-background/40 px-3 py-2 text-xs" aria-label={`Saúde de ${label}`}>
+      {icon}
+      <span className="min-w-0">
+        <span className="font-medium">{label}:</span> <span className="text-muted-foreground">{detail}</span>
+      </span>
+    </div>
+  );
+}
+
 /** Snapshot lido no servidor; nunca contém chaves, flags de live ou URLs. */
 type RiskStatus = {
   generatedAt: string;
@@ -166,6 +203,37 @@ export function ObservabilityPanel() {
     refetchInterval: 60000,
   });
 
+  // Auditoria dos alertas B3 recebidos pelo webhook (best-effort; tabela pode não existir ainda).
+  const webhookEvents = useQuery({
+    queryKey: ["obs-webhook-events"],
+    queryFn: async () => {
+      const { data, error } = await supabase.from("b3_webhook_events")
+        .select("id, created_at, outcome, reason, symbol, side, http_status")
+        .order("created_at", { ascending: false }).limit(100);
+      if (error) {
+        if (missingTable(error)) return { rows: [] as WebhookEvent[], unavailable: true };
+        throw error;
+      }
+      return { rows: (data ?? []) as WebhookEvent[], unavailable: false };
+    },
+    refetchInterval: 30000,
+  });
+
+  const bybitStatus = useQuery({
+    queryKey: ["obs-bybit-status"],
+    queryFn: async () => {
+      const { data, error } = await supabase.functions.invoke("bybit-trading", { body: { action: "chat_api_status" } });
+      if (error) throw error;
+      const payload = data as { ok?: boolean; problem?: string } | null;
+      return {
+        ok: !!payload?.ok,
+        detail: payload?.ok ? "chave válida" : String(payload?.problem ?? "verifique a chave"),
+      };
+    },
+    refetchInterval: 60000,
+    retry: 1,
+  });
+
   const riskStatus = useQuery({
     queryKey: ["obs-risk-status"],
     queryFn: async () => {
@@ -187,7 +255,7 @@ export function ObservabilityPanel() {
   });
 
   const refreshAll = () => {
-    ["obs-errors", "obs-logs", "obs-decisions", "obs-audit", "obs-agent-state", "obs-agent-routine", "obs-agent-trades", "obs-ai-status", "obs-risk-status"]
+    ["obs-errors", "obs-logs", "obs-decisions", "obs-audit", "obs-agent-state", "obs-agent-routine", "obs-agent-trades", "obs-ai-status", "obs-risk-status", "obs-webhook-events", "obs-bybit-status"]
       .forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
   };
 
@@ -232,6 +300,17 @@ export function ObservabilityPanel() {
 
   const failing = errors.isError || logs.isError || decisions.isError
     || agentState.isError || agentRoutine.isError || agentTrades.isError || riskStatus.isError;
+
+  const newestWebhook = webhookEvents.data?.rows[0] ?? null;
+  const webhookHealth: { state: "ok" | "warn" | "error" | "pending"; detail: string } = webhookEvents.isError
+    ? { state: "error", detail: "erro ao consultar" }
+    : webhookEvents.data?.unavailable
+      ? { state: "pending", detail: "migration pendente" }
+      : !newestWebhook
+        ? { state: "warn", detail: "sem alertas registrados" }
+        : newestWebhook.outcome === "error" || newestWebhook.outcome === "rejected"
+          ? { state: "warn", detail: `último ${webhookOutcomeLabel(newestWebhook.outcome)} (${time(newestWebhook.created_at)})` }
+          : { state: "ok", detail: `último ${webhookOutcomeLabel(newestWebhook.outcome)} (${time(newestWebhook.created_at)})` };
 
   return (
     <Card className="border-border/70 bg-card/60">
@@ -281,13 +360,31 @@ export function ObservabilityPanel() {
           </div>
         </div>
 
+        <div>
+          <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Saúde das funções</h3>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <FunctionHealth
+              label="ai-market-analysis"
+              state={aiStatus.isError ? "error" : aiStatus.isSuccess ? "ok" : "pending"}
+              detail={aiStatus.isError ? "sem resposta" : aiStatus.isSuccess ? `${activeProvider ? `IA via ${activeProvider.name}` : "provedores verificados"}` : "verificando…"}
+            />
+            <FunctionHealth
+              label="bybit-trading"
+              state={bybitStatus.isError ? "error" : !bybitStatus.data ? "pending" : bybitStatus.data.ok ? "ok" : "warn"}
+              detail={bybitStatus.isError ? "sem resposta" : !bybitStatus.data ? "verificando…" : bybitStatus.data.ok ? "chave válida" : bybitStatus.data.detail}
+            />
+            <FunctionHealth label="tradingview-webhook" state={webhookHealth.state} detail={webhookHealth.detail} />
+          </div>
+        </div>
+
         <Tabs defaultValue="events">
-          <TabsList className="grid grid-cols-6">
+          <TabsList className="grid h-auto grid-cols-3 sm:h-10 sm:grid-cols-7">
             <TabsTrigger value="events">Eventos</TabsTrigger>
             <TabsTrigger value="errors">Erros</TabsTrigger>
             <TabsTrigger value="decisions">Decisões IA</TabsTrigger>
             <TabsTrigger value="agent">Agente</TabsTrigger>
             <TabsTrigger value="risk">Risco</TabsTrigger>
+            <TabsTrigger value="webhook">Webhook B3</TabsTrigger>
             <TabsTrigger value="audit">Auditoria</TabsTrigger>
           </TabsList>
 
@@ -439,6 +536,30 @@ export function ObservabilityPanel() {
                 </>
               )}
             </div>
+          </TabsContent>
+
+          <TabsContent value="webhook">
+            <ScrollArea className="h-64 rounded-md border border-border/50 p-2">
+              {webhookEvents.data?.unavailable && (
+                <p className="text-xs text-warning p-2">
+                  Tabela `b3_webhook_events` ausente: aplique a migration `20261227120100_b3_webhook_events.sql` no SQL Editor. O webhook continua funcionando sem ela.
+                </p>
+              )}
+              {!webhookEvents.data?.unavailable && (webhookEvents.data?.rows.length ?? 0) === 0 && (
+                <p className="text-xs text-muted-foreground p-2">Nenhum alerta B3 recebido pelo webhook ainda.</p>
+              )}
+              {webhookEvents.data?.rows.map((event) => (
+                <div key={event.id} className="flex flex-wrap items-center gap-2 text-xs border-b border-border/30 py-1.5 last:border-0">
+                  <span className="text-muted-foreground whitespace-nowrap">{time(event.created_at)}</span>
+                  <Badge variant={event.outcome === "recorded" ? "default" : event.outcome === "ignored" ? "secondary" : "destructive"} className="text-[10px]">
+                    {webhookOutcomeLabel(event.outcome)}
+                  </Badge>
+                  <span className="font-mono text-[10px] text-muted-foreground">HTTP {event.http_status}</span>
+                  {event.symbol && <span className="font-semibold">{event.symbol}{event.side ? ` ${event.side}` : ""}</span>}
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">{event.reason ?? "—"}</span>
+                </div>
+              ))}
+            </ScrollArea>
           </TabsContent>
 
           <TabsContent value="audit">

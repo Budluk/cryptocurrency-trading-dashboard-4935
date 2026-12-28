@@ -1,7 +1,7 @@
 import { test, expect, beforeEach, afterEach } from 'bun:test';
 import {
   checkRateLimit, getClientIdentifier, createRateLimitResponse, rateLimitHeaders,
-  resetRateLimitMemory, rateLimitMemorySize,
+  resetRateLimitMemory, rateLimitMemorySize, parseDistributedRateLimit,
 } from './rateLimit.ts';
 
 // Mock Request for testing
@@ -189,5 +189,67 @@ test('blocked requests keep the bucket capped and stay blocked', async () => {
   expect(result.allowed).toBe(false);
   expect(result.remaining).toBe(0);
   expect(result.totalRequests).toBe(3);
+  resetRateLimitMemory();
+});
+
+test('usa o RPC distribuído quando configurado e envia a chave de serviço no cabeçalho', async () => {
+  resetRateLimitMemory();
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ url: String(input), init });
+    return new Response(JSON.stringify([{ allowed: true, remaining: 4, reset_time: 1_800_000_000_000, total_requests: 1 }]), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  const result = await checkRateLimit('user-1', { maxRequests: 5, windowMs: 60_000 }, undefined, {
+    distributed: { url: 'https://proj.supabase.co/', serviceRoleKey: 'service-key' },
+    fetchImpl,
+  });
+
+  expect(result).toEqual({ allowed: true, remaining: 4, resetTime: 1_800_000_000_000, totalRequests: 1 });
+  expect(calls).toHaveLength(1);
+  expect(calls[0].url).toBe('https://proj.supabase.co/rest/v1/rpc/consume_rate_limit');
+  expect(calls[0].init?.method).toBe('POST');
+  const headers = calls[0].init?.headers as Record<string, string>;
+  expect(headers.apikey).toBe('service-key');
+  expect(headers.Authorization).toBe('Bearer service-key');
+  expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+    p_key: 'ratelimit:user-1', p_window_ms: 60_000, p_max: 5,
+  });
+  // O bucket distribuído respondeu: nada foi gravado na memória local.
+  expect(rateLimitMemorySize()).toBe(0);
+});
+
+test('respeita bloqueio vindo do RPC distribuído (array ou objeto)', async () => {
+  const blocked = { allowed: false, remaining: 0, reset_time: 123, total_requests: 6 };
+  const fetchImpl = (async () => new Response(JSON.stringify([blocked]), { status: 200 })) as typeof fetch;
+  const result = await checkRateLimit('user-2', { maxRequests: 5, windowMs: 60_000 }, undefined, {
+    distributed: { url: 'https://proj.supabase.co', serviceRoleKey: 'k' }, fetchImpl,
+  });
+  expect(result.allowed).toBe(false);
+  expect(result.totalRequests).toBe(6);
+
+  expect(parseDistributedRateLimit(blocked)).toEqual({ allowed: false, remaining: 0, resetTime: 123, totalRequests: 6 });
+  expect(parseDistributedRateLimit(null)).toBeNull();
+  expect(parseDistributedRateLimit({ allowed: true })).toBeNull();
+  expect(parseDistributedRateLimit({ allowed: 'yes', remaining: 1, reset_time: 1, total_requests: 1 })).toBeNull();
+});
+
+test('cai no fallback em memória quando o RPC falha, devolve erro ou payload inválido', async () => {
+  resetRateLimitMemory();
+  const config = { maxRequests: 1, windowMs: 60_000, keyPrefix: 'fallback-rpc' };
+  const distributed = { url: 'https://proj.supabase.co', serviceRoleKey: 'k' };
+  const failing = (async () => new Response('erro', { status: 500 })) as typeof fetch;
+  const networkDown = (async () => { throw new Error('rede fora'); }) as typeof fetch;
+  const invalid = (async () => new Response(JSON.stringify({ nada: true }), { status: 200 })) as typeof fetch;
+
+  const first = await checkRateLimit('u', config, undefined, { distributed, fetchImpl: failing });
+  expect(first.allowed).toBe(true);
+  const second = await checkRateLimit('u', config, undefined, { distributed, fetchImpl: networkDown });
+  expect(second.allowed).toBe(false); // o bucket local contou as duas chamadas
+  const third = await checkRateLimit('u', config, undefined, { distributed, fetchImpl: invalid });
+  expect(third.allowed).toBe(false);
+  expect(rateLimitMemorySize()).toBe(1);
   resetRateLimitMemory();
 });

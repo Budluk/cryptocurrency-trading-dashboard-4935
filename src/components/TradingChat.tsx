@@ -5,11 +5,12 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { BookOpen, Bot, FileText, FlaskConical, Loader2, MessageSquare, Paperclip, Send, Trash2, X } from "lucide-react";
+import { BookOpen, Bot, FileText, FlaskConical, Loader2, MessageSquare, Paperclip, Send, ShieldAlert, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { filesToAttachments, isResearchMessage, MAX_CHAT_FILES, type ChatAttachment } from "@/lib/chatAttachments";
 import { TradeLiveChart } from "@/components/TradeLiveChart";
 import { findActiveTrade, type TradeChatMessage, type TradeProposal } from "@/lib/activeTrade";
+import { useIsAdmin } from "@/hooks/useIsAdmin";
 
 type Ficha = Record<string, unknown> & { titulo?: string };
 type Proposal = TradeProposal;
@@ -44,6 +45,8 @@ const SUGGESTIONS = [
 
 export function TradingChat() {
   const [open, setOpen] = useState(false);
+  const { isAdmin } = useIsAdmin();
+  const restricted = isAdmin === false;
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const activeTrade = useMemo(() => findActiveTrade(msgs), [msgs]);
   const [text, setText] = useState("");
@@ -69,11 +72,18 @@ export function TradingChat() {
   const fileRef = useRef<HTMLInputElement>(null);
 
   const load = async () => {
+    if (isAdmin !== true) return;
     try { const d = await callTrading({ action: "chat_history" }); setMsgs((d?.messages as Msg[]) || []); }
     catch { setChatUnavailable(true); }
   };
 
-  useEffect(() => { if (open) { load(); setTimeout(() => inputRef.current?.focus(), 100); } }, [open]);
+  useEffect(() => {
+    if (open && isAdmin === true) {
+      load();
+      setTimeout(() => inputRef.current?.focus(), 100);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, isAdmin]);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [msgs, busy]);
 
   const pickFiles = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -94,7 +104,7 @@ export function TradingChat() {
 
   const send = async () => {
     const t = text.trim();
-    if ((!t && !files.length) || busy) return;
+    if ((!t && !files.length) || busy || isAdmin !== true) return;
     const attachments = [...files];
     const researching = forceResearch || isResearchMessage(t, attachments);
     const userContent = `${t || "Analise os arquivos anexados."}${attachments.length ? `\n📎 ${attachments.map((a) => a.name).join(", ")}` : ""}`;
@@ -182,11 +192,13 @@ export function TradingChat() {
 
   const [api, setApi] = useState<{ ok: boolean; problem?: string; warning?: string | null; daysLeft?: number | null } | null>(null);
   useEffect(() => {
+    // Só consulta o status para administrador: não-admin recebe 403 do backend.
+    if (isAdmin !== true) { setApi(null); return; }
     callTrading({ action: "chat_api_status" }).then(setApi).catch(() => {});
     const timer = setInterval(() => callTrading({ action: "chat_api_status" }).then(setApi).catch(() => {}), 30 * 60 * 1000);
     return () => clearInterval(timer);
-  }, []);
-  const apiAlert = api && (!api.ok ? `Chave da Bybit com problema: ${api.problem}` : api.warning);
+  }, [isAdmin]);
+  const apiAlert = isAdmin === true && api && (!api.ok ? `Chave da Bybit com problema: ${api.problem}` : api.warning);
 
   const clear = async () => {
     if (!confirm("Apagar todo o histórico do chat?")) return;
@@ -209,8 +221,26 @@ export function TradingChat() {
               </span>
               Assistente de Trading
             </SheetTitle>
-            <Button variant="ghost" size="icon" onClick={clear} aria-label="Limpar histórico" className="mr-6 text-muted-foreground hover:text-destructive"><Trash2 className="h-4 w-4" /></Button>
+            {isAdmin === true && (
+              <Button variant="ghost" size="icon" onClick={clear} aria-label="Limpar histórico" className="mr-6 text-muted-foreground hover:text-destructive"><Trash2 className="h-4 w-4" /></Button>
+            )}
           </SheetHeader>
+          {isAdmin === null ? (
+            <div role="status" className="flex flex-1 items-center justify-center gap-2 px-6 py-10 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" /> Verificando acesso…
+            </div>
+          ) : restricted ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-10 text-center">
+              <span className="grid h-12 w-12 place-items-center rounded-full bg-warning/10 text-warning ring-1 ring-warning/30" aria-hidden="true">
+                <ShieldAlert className="h-6 w-6" />
+              </span>
+              <p className="text-sm font-medium">Restrito a administradores</p>
+              <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
+                O assistente de trading usa credenciais e ferramentas de negociação. Entre com uma conta de administrador para usar o chat.
+              </p>
+            </div>
+          ) : (
+            <>
           <div className="mx-4 mt-3 space-y-2">
             <Button variant="outline" size="sm" onClick={testAI} disabled={diagnosticBusy || busy}>
               {diagnosticBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <FlaskConical className="mr-2 h-4 w-4" />}Testar conexão da IA
@@ -336,6 +366,8 @@ export function TradingChat() {
               <Send className="h-4 w-4" />
             </Button>
           </div>
+            </>
+          )}
         </SheetContent>
       </Sheet>
     </>

@@ -1,6 +1,13 @@
 // Guarda SSRF para leituras de URL (fetch_page, transcrições, notícias).
 // Valida a URL e os IPs resolvidos ANTES de cada salto de redirect; nunca usa
 // redirect automático nem aceita redes privadas/metadados.
+//
+// Risco residual aceito (documentado em roadmap.md): a validação consulta o
+// DNS via DoH e o `fetch` faz a própria resolução, então um domínio hostil
+// pode devolver IP público no DoH e privado na conexão (DNS rebinding). A
+// defesa completa exigiria fixar o IP validado no socket (não disponível no
+// runtime das Edge Functions); por isso a lista de URLs é restrita a fontes
+// conhecidas e cada salto é revalidado.
 
 export type DnsKind = 'A' | 'AAAA';
 export type DnsResolver = (hostname: string, kind: DnsKind) => Promise<string[]>;
@@ -9,7 +16,13 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 const MAX_REDIRECTS = 4;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const BLOCKED_SUFFIXES = ['.localhost', '.local', '.internal', '.home.arpa', '.lan', '.intranet', '.corp'];
-const DOH_ENDPOINT = 'https://cloudflare-dns.com/dns-query';
+// Cloudflare primeiro; Google como fallback. Ambos respondem JSON no mesmo
+// formato (Answer[].type 1=A, 28=AAAA). Se todos falharem, a exceção propaga e
+// `assertPublicHttpUrl` falha fechado.
+const DOH_ENDPOINTS = [
+  'https://cloudflare-dns.com/dns-query',
+  'https://dns.google/resolve',
+];
 
 export class UnsafeUrlError extends Error {
   constructor(message = 'URL inválida ou não pública.') {
@@ -83,15 +96,37 @@ export function parseDohAddresses(payload: unknown): string[] {
     .map((a) => String(a.data).trim());
 }
 
-/** DNS-over-HTTPS (JSON) via Cloudflare; falha fechado se não responder. */
-export const dohResolver: DnsResolver = async (hostname, kind) => {
-  const res = await fetch(`${DOH_ENDPOINT}?name=${encodeURIComponent(hostname)}&type=${kind}`, {
-    headers: { accept: 'application/dns-json' },
-    signal: AbortSignal.timeout(5000),
-  });
-  if (!res.ok) throw new Error(`DoH HTTP ${res.status}`);
-  return parseDohAddresses(await res.json());
-};
+/**
+ * DNS-over-HTTPS (JSON) com fallback Cloudflare → Google. Cada provedor é
+ * tentado em sequência; se algum responder OK, o resultado vale (inclusive
+ * lista vazia = domínio sem registro). Se todos falharem, lança erro para o
+ * chamador falhar fechado.
+ */
+export function createDohResolver(fetchImpl: FetchLike = fetch as FetchLike): DnsResolver {
+  return async (hostname, kind) => {
+    let lastError: unknown = new Error('DoH indisponível');
+    for (const endpoint of DOH_ENDPOINTS) {
+      try {
+        const res = await fetchImpl(`${endpoint}?name=${encodeURIComponent(hostname)}&type=${kind}`, {
+          headers: { accept: 'application/dns-json' },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!res.ok) {
+          try { await res.body?.cancel(); } catch { /* corpo descartado */ }
+          lastError = new Error(`DoH HTTP ${res.status}`);
+          continue;
+        }
+        return parseDohAddresses(await res.json());
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error('DoH indisponível');
+  };
+}
+
+/** Resolvedor padrão da aplicação (Cloudflare com fallback Google). */
+export const dohResolver: DnsResolver = createDohResolver();
 
 /**
  * Valida URL + resolução DNS. Rejeita se não houver endereço ou se QUALQUER

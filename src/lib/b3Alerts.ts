@@ -1,6 +1,7 @@
 /**
- * Avisos locais do painel B3: bipe opcional e notificação do navegador.
- * Nada aqui envia ordem, push ou e-mail; com o app fechado não há alerta.
+ * Avisos locais do painel B3: bipe opcional e notificação do navegador (aba em
+ * segundo plano). O aviso com o app fechado fica em b3Push.ts (Web Push do
+ * sinal B3 gravado pelo webhook). Nada aqui envia ordem, push ou e-mail.
  */
 
 export const B3_SOUND_KEY = 'b3_signal_sound';

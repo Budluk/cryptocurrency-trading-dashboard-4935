@@ -1052,6 +1052,40 @@ export type Database = {
         }
         Relationships: []
       }
+      b3_webhook_events: {
+        Row: {
+          created_at: string
+          event_id: string | null
+          http_status: number
+          id: string
+          outcome: string
+          reason: string | null
+          side: string | null
+          symbol: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          event_id?: string | null
+          http_status: number
+          id?: string
+          outcome: string
+          reason?: string | null
+          side?: string | null
+          symbol?: string | null
+        }
+        Update: {
+          created_at?: string
+          event_id?: string | null
+          http_status?: number
+          id?: string
+          outcome?: string
+          reason?: string | null
+          side?: string | null
+          symbol?: string | null
+        }
+        Relationships: []
+      }
       backtesting_results: {
         Row: {
           config_snapshot: NonNullable<Json>
@@ -3618,6 +3652,37 @@ export type Database = {
         }
         Relationships: []
       }
+      push_subscriptions: {
+        Row: {
+          auth: string
+          created_at: string
+          endpoint: string
+          id: string
+          p256dh: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          auth: string
+          created_at?: string
+          endpoint: string
+          id?: string
+          p256dh: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          auth?: string
+          created_at?: string
+          endpoint?: string
+          id?: string
+          p256dh?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       real_accounts: {
         Row: {
           account_type: string | null
@@ -4775,7 +4840,15 @@ export type Database = {
         Returns: boolean
       }
       mark_position_stale: { Args: { position_id: string }; Returns: boolean }
+      register_push_subscription: {
+        Args: { p_auth: string; p_endpoint: string; p_p256dh: string }
+        Returns: undefined
+      }
       reset_daily_loss: { Args: Record<PropertyKey, never>; Returns: undefined }
+      unregister_push_subscription: {
+        Args: { p_endpoint: string }
+        Returns: undefined
+      }
     }
     Enums: {
       app_role: "admin" | "trader" | "viewer"
