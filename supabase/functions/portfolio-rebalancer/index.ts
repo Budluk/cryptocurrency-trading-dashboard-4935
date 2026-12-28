@@ -1,17 +1,25 @@
 import { createClient } from "npm:@supabase/supabase-js@2.57.4";
-
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+import { requireAdmin } from "../_shared/requireAdmin.ts";
+import { guardCors } from "../_shared/cors.ts";
 
 Deno.serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response(null, { headers: corsHeaders });
-  }
+  const guard = guardCors(req);
+  const corsHeaders = guard.headers;
+  if (guard.response) return guard.response;
 
   try {
+    // Função de trading/portfólio: exige administrador logado ou service role
+    // (identidade só do token verificado, nunca do corpo).
+    const caller = await requireAdmin(req, corsHeaders);
+    if (!caller.ok) return caller.response;
+    if (!caller.userId) {
+      return new Response(
+        JSON.stringify({ success: false, error: 'Informe um usuário administrador autenticado.' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+    const userId = caller.userId;
+    // As consultas continuam com o JWT do chamador (RLS ativa).
     const supabaseClient = createClient(
       Deno.env.get('SUPABASE_URL') ?? '',
       Deno.env.get('SUPABASE_ANON_KEY') ?? '',
@@ -22,14 +30,11 @@ Deno.serve(async (req) => {
       }
     );
 
-    const { data: { user } } = await supabaseClient.auth.getUser();
-    if (!user) throw new Error('Unauthorized');
-
     // Buscar configuração de rebalanceamento
     const { data: config } = await supabaseClient
       .from('portfolio_rebalance_config')
       .select('*')
-      .eq('user_id', user.id)
+      .eq('user_id', userId)
       .single();
 
     if (!config || !config.is_enabled) {
@@ -43,7 +48,7 @@ Deno.serve(async (req) => {
     const { data: positions } = await supabaseClient
       .from('auto_trader_positions')
       .select('*')
-      .eq('user_id', user.id)
+      .eq('user_id', userId)
       .eq('status', 'OPEN');
 
     if (!positions || positions.length === 0) {
@@ -109,7 +114,7 @@ Deno.serve(async (req) => {
     await supabaseClient
       .from('portfolio_rebalance_history')
       .insert({
-        user_id: user.id,
+        user_id: userId,
         rebalance_type: needsRebalance ? 'drift' : 'check',
         recommendations,
         executed: false,

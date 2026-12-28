@@ -6,9 +6,11 @@ import { RISK, clampLeverage, maxRiskQuantity } from './autonomousRisk.ts';
 import { applyTradeResult, dailyReview, guardFromState } from './autonomousAgent.ts';
 import { candlesFromBybitKlines, indicatorSummary } from './indicators.ts';
 import { B3_CONTRACTS, isB3Symbol, isExpiredB3Symbol } from './exchangeRegistry.ts';
+import { isPublicHttpUrl, safeFetch } from './urlSafety.ts';
 
 type Exec = (action: string, params?: Record<string, unknown>) => Promise<any>;
-const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type' };
+// O ACAO é aplicado por bybit-trading conforme a origem da requisição (cors.ts).
+const cors = { 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type' };
 const ANON_ID = '00000000-0000-0000-0000-000000000001';
 export const LIMITS = {
   maxLeverage: RISK.maxLeverage,
@@ -1095,28 +1097,12 @@ const decodeEntities = (s: string) => s
   .replace(/&#39;/g, "'").replace(/&#x27;/g, "'")
   .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
 
-// Read-only URL fetching must never reach private/metadata networks.
-function isPublicHttpUrl(raw: string): boolean {
-  try {
-    const u = new URL(raw);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return false;
-    if (h.includes(':')) return false; // IPv6 literal (loopback/link-local ambiguity)
-    if (/^(\d{1,3}\.){3}\d{1,3}$/.test(h)) {
-      const [a, b] = h.split('.').map(Number);
-      if (a === 0 || a === 10 || a === 127 || a >= 224
-        || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
-        || (a === 192 && b === 168)) return false;
-    }
-    return true;
-  } catch { return false; }
-}
-
+// Leitura read-only: cada URL (e cada salto de redirect) é validada contra
+// redes privadas/metadados via urlSafety.ts, sem redirect automático.
 async function fetchPage(url: string): Promise<string> {
   if (!isPublicHttpUrl(url)) return 'URL inválida ou não pública.';
   try {
-    const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(15000), redirect: 'follow' });
+    const res = await safeFetch(url, { headers: { 'User-Agent': UA }, timeoutMs: 15000 });
     if (!res.ok) return `Não consegui abrir a fonte (HTTP ${res.status}).`;
     const html = await res.text();
     return decodeEntities(html
@@ -1124,7 +1110,7 @@ async function fetchPage(url: string): Promise<string> {
       .replace(/<style[\s\S]*?<\/style>/gi, ' ')
       .replace(/<[^>]+>/g, ' ')
       .replace(/\s+/g, ' ').trim()).slice(0, 12000) || 'Página sem conteúdo textual legível.';
-  } catch (e) { return `Não consegui abrir a fonte: ${(e as Error).message}`; }
+  } catch { return 'Não consegui abrir a fonte agora (tente novamente).'; }
 }
 
 // ---- Notícias de mercado/B3 (RSS público, somente leitura) ------------------
@@ -1323,10 +1309,12 @@ async function youtubeTranscript(url: string): Promise<string> {
     const tracks = JSON.parse(cap[1]);
     const track = tracks.find((t: { languageCode?: string }) => t.languageCode?.startsWith('pt')) ?? tracks[0];
     if (!isPublicHttpUrl(track.baseUrl)) return 'Transcrição indisponível (URL insegura).';
-    const xml = await (await fetch(track.baseUrl, { signal: AbortSignal.timeout(15000) })).text();
+    const res = await safeFetch(track.baseUrl, { timeoutMs: 15000 });
+    if (!res.ok) return 'Transcrição indisponível no momento.';
+    const xml = await res.text();
     const text = [...xml.matchAll(/<text[^>]*>([\s\S]*?)<\/text>/g)].map((x) => decodeEntities(x[1])).join(' ').replace(/\s+/g, ' ').trim();
     return text ? text.slice(0, 12000) : 'Vídeo sem transcrição disponível.';
-  } catch (e) { return `Não consegui obter a transcrição: ${(e as Error).message}`; }
+  } catch { return 'Não consegui obter a transcrição agora (tente novamente).'; }
 }
 
 export async function apiStatus(exec: Exec) {

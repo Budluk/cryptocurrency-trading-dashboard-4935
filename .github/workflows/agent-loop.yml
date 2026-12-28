@@ -4,6 +4,9 @@
 # ai-market-analysis (AGENTS.md: sem Edge Functions novas).
 name: Agent Loop
 
+permissions:
+  contents: read
+
 on:
   schedule:
     - cron: '*/5 * * * *'

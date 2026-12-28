@@ -9,7 +9,9 @@ envia ordem a corretora).
 - [ ] Autorizacao explicita do responsavel, registrada abaixo com data.
 - [ ] Senha temporaria trocada e 2FA ativo em Supabase, GitHub e exchange.
 - [ ] SMTP proprio configurado e recuperacao de senha testada de ponta a ponta.
-- [ ] `TRADINGVIEW_ENABLE_LIVE` ausente ou `false`.
+- [ ] `tradingview-webhook` segue somente sinais B3 (HMAC v1): o caminho legado
+      da TradingView com ordens reais foi removido e `TRADINGVIEW_ENABLE_LIVE`
+      nao e mais lido por nenhuma funcao.
 - [ ] Flags `<EXCHANGE>_ENABLE_LIVE` ausentes ou `false`.
 - [ ] `place_order` com `dry_run: true` retorna `simulated: true` e nao cria ordem.
 - [ ] Kill switch testado: para o robo e bloqueia novas ordens.
@@ -31,8 +33,8 @@ envia ordem a corretora).
 
 1. Rodar o smoke: `place_order` em `dry_run`, `ai_status` e webhook B3 sem
    assinatura retornando 401.
-2. Definir `TRADINGVIEW_ENABLE_LIVE=true` (se o webhook for operar) e/ou
-   `<EXCHANGE>_ENABLE_LIVE=true` apenas na exchange escolhida.
+2. Definir `<EXCHANGE>_ENABLE_LIVE=true` apenas na exchange escolhida (o
+   webhook B3 continua somente sinais, sem enviar ordens).
 3. Redeploy da funcao que le o flag, se necessario; confirmar que o runtime le o
    segredo atualizado.
 4. Comecar com o menor tamanho permitido e acompanhar as primeiras operacoes.
@@ -41,9 +43,10 @@ envia ordem a corretora).
 
 ## Rollback imediato
 
-- Remover/desligar `TRADINGVIEW_ENABLE_LIVE` e `<EXCHANGE>_ENABLE_LIVE`.
+- Remover/desligar `<EXCHANGE>_ENABLE_LIVE`.
 - Acionar o kill switch.
-- Confirmar `orderMode: paper` / `simulated: true` no proximo teste.
+- Confirmar `simulated: true` (dry_run) e `mode: signal_only` no webhook B3 no
+  proximo teste.
 - Fechar posicoes abertas manualmente na exchange, se necessario.
 
 ## Registro da decisao

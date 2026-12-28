@@ -1,17 +1,13 @@
 // No external imports required
 import { requireAdmin } from '../_shared/requireAdmin.ts';
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+import { guardCors } from '../_shared/cors.ts';
 
 const PERPLEXITY_API_KEY = Deno.env.get('PERPLEXITY_API_KEY');
 
 Deno.serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response(null, { headers: corsHeaders });
-  }
+  const guard = guardCors(req);
+  const corsHeaders = guard.headers;
+  if (guard.response) return guard.response;
 
   try {
     const caller = await requireAdmin(req, corsHeaders);

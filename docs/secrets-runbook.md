@@ -45,15 +45,17 @@ do navegador.
 - Se alguma chave antiga vazou: revogar **no site da exchange** antes de trocar
   a nova; nunca reutilizar a antiga.
 
-## 2b. `TRADINGVIEW_ENABLE_LIVE` (opt-in de ordens reais)
+## 2b. Caminho legado da TradingView (removido em 27/12/2026)
 
-- Não é segredo, é um flag. **Padrão: ausente/desligado** → o webhook registra o
-  sinal e responde `orderMode: "paper"` com `trade.simulated: true`, sem abrir
-  ordem na Bybit.
-- Só definir `TRADINGVIEW_ENABLE_LIVE=true` em `Edge Functions → Secrets` quando
-  houver autorização explícita para operar com dinheiro real; depois, redeploy de
-  `tradingview-webhook` pela aba **Code**.
-- O smoke diário continua podendo validar assinatura e campos com o flag desligado.
+- `tradingview-webhook` agora aceita somente alertas B3 com HMAC v1
+  (`X-B3-Timestamp` + `X-B3-Signature` com `B3_WEBHOOK_SECRET`). O caminho
+  legado (HMAC sem timestamp via `TRADINGVIEW_WEBHOOK_SECRET` e ordens reais com
+  `TRADINGVIEW_ENABLE_LIVE`) foi removido do código.
+- Se `TRADINGVIEW_WEBHOOK_SECRET` ou `TRADINGVIEW_ENABLE_LIVE` existirem em
+  `Edge Functions → Secrets`, podem ser removidos: nenhuma função os lê mais.
+- Ordens reais automáticas de cripto continuam somente pela tela/API
+  `bybit-trading` com `<ID>_ENABLE_LIVE` e confirmação explícita; o B3 segue
+  somente sinais + simulação paper.
 
 ## 3. `SUPABASE_SERVICE_ROLE_KEY` e segredos do Actions
 

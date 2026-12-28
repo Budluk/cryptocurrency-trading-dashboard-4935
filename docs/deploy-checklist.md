@@ -260,9 +260,11 @@ flag `<ID>_ENABLE_LIVE=true`, além do token HMAC de confirmação. Nomes em
 
 `POST https://uohdpxkfgxmtlosnmspf.supabase.co/functions/v1/tradingview-webhook`
 
-- Cabeçalho `X-B3-Signature`: HMAC-SHA256 do corpo em Base64, usando
-  `B3_WEBHOOK_SECRET`. Também é aceito `X-TradingView-Signature` com o mesmo
-  segredo.
+- Cabeçalhos `X-B3-Timestamp` (epoch em ms) e `X-B3-Signature`: HMAC-SHA256
+  (Base64) de `timestamp.corpo` usando `B3_WEBHOOK_SECRET` (HMAC v1, aceito
+  somente com timestamp de até 120 s). O webhook aceita **somente B3**; o
+  caminho legado da TradingView (HMAC sem timestamp e `TRADINGVIEW_ENABLE_LIVE`)
+  foi removido e nenhuma ordem é enviada (canal `signal_only`).
 - Corpo (exemplo sem valores reais de segredo):
 
 ```json
@@ -354,7 +356,7 @@ Detalhes de `verify_jwt` (importante para os testes):
 |---|---|---|
 | `bybit-trading` | `true` | exige `Authorization: Bearer <anon key>` |
 | `ai-market-analysis` | `true` | exige `Authorization`; recebe as actions `research*`, `agent_loop`, `agent_daily` |
-| `tradingview-webhook` | `false` | autentica por assinatura HMAC (`X-TradingView-Signature`) |
+| `tradingview-webhook` | `false` | autentica por HMAC v1 do canal B3 (`X-B3-Timestamp` + `X-B3-Signature`); somente sinais |
 | `ai-signal-gateway` | `false` | interno, rate limit 60 req/min |
 
 A pasta `supabase/functions/_shared/` **não é deployada à parte** — é empacotada junto em cada função.
@@ -384,7 +386,6 @@ supabase secrets list --project-ref uohdpxkfgxmtlosnmspf      # conferir o que j
 supabase secrets set `
   "BYBIT_API_KEY=SUA_CHAVE" `
   "BYBIT_API_SECRET=SEU_SEGREDO" `
-  "TRADINGVIEW_WEBHOOK_SECRET=UM_SEGREDO_NOVO_ALEATORIO" `
   "PERPLEXITY_API_KEY=..." `
   "FREELLMAPI_URL=https://seu-servidor" `
   "FREELLMAPI_KEY=..." `
@@ -400,7 +401,6 @@ supabase secrets set `
 |---|---|---|
 | `SUPABASE_SERVICE_ROLE_KEY` | praticamente todas as functions | automático (plataforma) |
 | `BYBIT_API_KEY` / `BYBIT_API_SECRET` | `bybit-trading` (HMAC-SHA256 v2), `ml-adaptive-learning`, `ml-auto-corrector`, `ai-comprehensive-analysis` | sim, para ordens/saldo |
-| `TRADINGVIEW_WEBHOOK_SECRET` | `tradingview-webhook` | **sim — sem ela a função responde 503** |
 | `PERPLEXITY_API_KEY` | `aiRouter.webSearchFetch` (busca web) + notícias em `ai-market-analysis` + `market-intelligence` | sim, para pesquisa web |
 | `FREELLMAPI_URL` / `FREELLMAPI_KEY` / `FREELLMAPI_MODEL` | 1º provedor do `aiRouter` (`model` default `auto`) | URL só se o FreeLLMAPI estiver exposto publicamente (ver pendências) |
 | `GROQ_API_KEY` (+ `GROQ_MODEL`, default `llama-3.3-70b-versatile`, **descontinuado**) | 2º provedor do `aiRouter`; use `openai/gpt-oss-120b` | recomendado |
@@ -567,32 +567,34 @@ curl.exe -s -X POST "$URL/functions/v1/bybit-trading" `
 > `POST` na janela, sem `execute_order`. Nenhuma ordem real foi disparada e o B3
 > (`WINZ25`/`WDOF26`) permanece intocado.
 
-### 5.2 Webhook da TradingView (`tradingview-webhook`)
+### 5.2 Webhook B3 (`tradingview-webhook`)
 
-Sem assinatura → deve dar 401; sem secret → 503:
+Sem assinatura → deve dar 401; sem `B3_WEBHOOK_SECRET` → 503; payload não-B3
+(mesmo assinado) → 400 `unsupported_market`:
 
 ```powershell
 curl.exe -s -o NUL -w "%{http_code}" -X POST "$URL/functions/v1/tradingview-webhook" `
   -H "Content-Type: application/json" -d '{}'
-# esperado: 401 (sem X-TradingView-Signature)
+# esperado: 401
 ```
 
-Com assinatura válida (HMAC-SHA256 do corpo, em base64):
+Com assinatura v1 válida (HMAC-SHA256 de `timestamp.corpo`, em base64):
 
 ```powershell
-$body   = '{\"action\":\"buy\",\"symbol\":\"BTCUSDT\",\"price\":95000,\"confidence\":75,\"qty\":0.01,\"rsi\":45,\"atr\":500,\"ema_fast\":94000,\"ema_slow\":93000}'
-$secret = "<TRADINGVIEW_WEBHOOK_SECRET>"
+$body   = '{"market":"B3","symbol":"WING27","action":"buy","price":130000,"confidence":75,"qty":1,"atr":300,"rsi":61}'
+$ts     = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds().ToString()
+$secret = "<B3_WEBHOOK_SECRET>"
 $hmac   = New-Object System.Security.Cryptography.HMACSHA256([Text.Encoding]::UTF8.GetBytes($secret))
-$sig    = [Convert]::ToBase64String($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($body)))
+$sig    = [Convert]::ToBase64String($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes("$ts.$body")))
 
 curl.exe -s -X POST "$URL/functions/v1/tradingview-webhook" `
-  -H "Content-Type: application/json" -H "X-TradingView-Signature: $sig" -d $body
-# esperado: 200 -> {"status":"ignored","reason":"low_confidence"|"duplicate"|"strategy_filter"|"risk_gate"}
-#           ou {"status":"success",...} se passar em todos os gates
+  -H "Content-Type: application/json" -H "X-B3-Timestamp: $ts" -H "X-B3-Signature: $sig" -d $body
+# esperado: 200 -> {"status":"ignored","reason":"...","mode":"signal_only"} (fora do pregão, confiança < 80 ou contrato vencido)
+#           ou {"status":"recorded","mode":"signal_only",...} (somente grava sinal; nunca envia ordem)
 ```
 
 > 🚨 **Segurança do teste:** `confidence: 75` fica **abaixo** do mínimo (80) → sinal ignorado, ideal para validar só a assinatura.
-> Nunca suba `confidence >= 80` em teste: a função roda `isTestnet: false` (**conta real**) e pode **executar uma ordem** se os gates passarem.
+> O webhook é `signal_only`: não chama `place_order` nem `set_leverage`; o caminho legado da TradingView foi removido.
 > Para testar o rate limit: 31ª requisição no mesmo minuto → `429` (limite 30/min).
 
 ### 5.3 Observabilidade

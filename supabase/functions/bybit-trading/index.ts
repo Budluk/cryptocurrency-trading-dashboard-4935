@@ -1,19 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { signBybitHmac } from './hmacSignature.ts';
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
-
-// CORS: restringir origens se ALLOWED_ORIGINS estiver configurado (separado por vírgula).
-const ALLOWED_ORIGINS = (Deno.env.get('ALLOWED_ORIGINS') || '')
-  .split(',').map((s) => s.trim()).filter(Boolean);
-function isOriginAllowed(req: Request): boolean {
-  const origin = req.headers.get('Origin');
-  if (!origin) return true; // server-to-server
-  return ALLOWED_ORIGINS.length === 0 || ALLOWED_ORIGINS.includes(origin);
-}
+import { applyCors, guardCors } from "../_shared/cors.ts";
 
 const BYBIT_API_KEY = Deno.env.get('BYBIT_API_KEY') || '';
 const BYBIT_API_SECRET = Deno.env.get('BYBIT_API_SECRET') || '';
@@ -73,15 +60,11 @@ class BybitTransientError extends Error {
 }
 
 Deno.serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response(null, { headers: corsHeaders });
-  }
-
-  if (!isOriginAllowed(req)) {
-    return new Response(JSON.stringify({ error: 'Origin not allowed' }), {
-      status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
-  }
+  // CORS restrito por origem (ALLOWED_ORIGINS acrescenta origens); responde
+  // também ao preflight OPTIONS e nega origem não permitida com 403.
+  const guard = guardCors(req);
+  const corsHeaders = guard.headers;
+  if (guard.response) return guard.response;
 
   const peek = await req.clone().json().catch(() => ({}));
   if (peek?.action === 'rsa_public_key') {
@@ -101,11 +84,14 @@ Deno.serve(async (req) => {
     );
     if (!chatLimit.allowed) return createRateLimitResponse(chatLimit, corsHeaders);
     const authUserId = caller.userId || ANON_USER_ID;
-    return handleTradingChat(
+    const chatResponse = await handleTradingChat(
       req,
       (a, p) => runAction(a, { ...(p ?? {}), __auth_user_id: authUserId }),
       { userId: caller.userId, internal: caller.internal },
     );
+    // handleTradingChat devolve cabeçalhos neutros; o CORS da origem atual
+    // (inclusive em respostas de streaming) é aplicado aqui.
+    return applyCors(chatResponse, corsHeaders);
   }
 
   try {

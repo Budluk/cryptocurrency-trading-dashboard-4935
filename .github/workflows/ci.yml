@@ -1,5 +1,9 @@
 name: CI
 
+# Menor privilégio por padrão; jobs que precisam de mais declaram abaixo.
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
@@ -145,6 +149,16 @@ jobs:
           cd supabase/functions/bybit-trading
           bun test hmacSignature.test.ts
 
+      - name: Run B3 webhook authentication tests
+        run: |
+          cd supabase/functions/tradingview-webhook
+          bun test b3Authentication.test.ts
+
+      - name: Run CORS and URL safety tests
+        run: |
+          cd supabase/functions/_shared
+          bun test cors.test.ts urlSafety.test.ts
+
       - name: Run multi-exchange and B3 tests
         run: |
           cd supabase/functions/_shared
@@ -192,6 +206,9 @@ jobs:
   secret-scan:
     name: Secret Scan (gitleaks)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout full history
         uses: actions/checkout@v6

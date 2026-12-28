@@ -5,12 +5,7 @@ import { RISK } from '../_shared/autonomousRisk.ts';
 import { requireAdmin } from '../_shared/requireAdmin.ts';
 import { createClient } from "npm:@supabase/supabase-js@2.57.4";
 import { checkRateLimit, createRateLimitResponse, getClientIdentifier } from '../_shared/rateLimit.ts';
-
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+import { applyCors, guardCors } from '../_shared/cors.ts';
 
 interface MarketData {
   price: number;
@@ -42,9 +37,9 @@ function calculateEMA(data: number[], period: number): number {
 }
 
 Deno.serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response(null, { headers: corsHeaders });
-  }
+  const guard = guardCors(req);
+  const corsHeaders = guard.headers;
+  if (guard.response) return guard.response;
 
   // Rate limiting: 30 req/min per client (public endpoint)
   const rateLimitResult = await checkRateLimit(getClientIdentifier(req), { maxRequests: 30, windowMs: 60_000 });
@@ -65,7 +60,9 @@ Deno.serve(async (req) => {
     }
 
     if (typeof reqBody?.action === 'string' && reqBody.action.startsWith('research')) {
-      return await handleResearch(reqBody, req.headers.get('Authorization'));
+      const research = await handleResearch(reqBody, req.headers.get('Authorization'));
+      // handleResearch devolve cabeçalhos neutros; aplica o CORS da origem atual.
+      return applyCors(research, corsHeaders);
     }
 
     // Loop autônomo do agente (chamado pelo agendador, ex.: GitHub Actions).

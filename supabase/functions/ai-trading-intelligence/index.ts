@@ -1,12 +1,7 @@
 import { aiFetch } from '../_shared/aiRouter.ts';
 import { requireAdmin } from '../_shared/requireAdmin.ts';
 import { createClient } from "npm:@supabase/supabase-js@2.57.4";
-
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+import { guardCors } from '../_shared/cors.ts';
 
 const LOVABLE_API_KEY = Deno.env.get('LOVABLE_API_KEY');
 const PERPLEXITY_API_KEY = Deno.env.get('PERPLEXITY_API_KEY');
@@ -17,9 +12,9 @@ const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const AI_MODEL = 'google/gemini-2.5-pro'; // Upgrade de flash para pro
 
 Deno.serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response(null, { headers: corsHeaders });
-  }
+  const guard = guardCors(req);
+  const corsHeaders = guard.headers;
+  if (guard.response) return guard.response;
 
   try {
     const caller = await requireAdmin(req, corsHeaders);

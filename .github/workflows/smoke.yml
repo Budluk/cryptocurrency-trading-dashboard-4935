@@ -4,6 +4,9 @@
 # Segredos ficam em env do job; o workflow nunca imprime seus valores.
 name: Daily Smoke
 
+permissions:
+  contents: read
+
 on:
   schedule:
     - cron: '0 12 * * *'   # 09:00 BRT

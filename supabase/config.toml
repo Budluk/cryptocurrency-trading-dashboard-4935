@@ -6,11 +6,8 @@ verify_jwt = true
 [functions.bybit-trading]
 verify_jwt = true
 
-# Webhooks externos não enviam JWT do Supabase; autenticação por secret no corpo.
+# Webhook externo não envia JWT do Supabase; autenticação por HMAC v1 (B3_WEBHOOK_SECRET).
 [functions.tradingview-webhook]
-verify_jwt = false
-
-[functions.tv-b3-webhook]
 verify_jwt = false
 
 [functions.ml-adaptive-learning]
