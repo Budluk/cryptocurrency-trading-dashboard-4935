@@ -30,6 +30,7 @@ import {
   claimB3Signal, closeB3PaperTrade, deleteB3PaperTrade, insertB3PaperTrade, listB3PaperTrades,
 } from '@/lib/b3PaperRemote';
 import { signalFreshness } from '@/lib/dataFreshness';
+import { B3RealOrders } from '@/components/B3RealOrders';
 import { ArrowUpRight, ArrowDownRight, RefreshCw, FlaskConical, Wallet, PlayCircle, X, Bell, BellOff, BellRing, Smartphone, BarChart3, Download } from 'lucide-react';
 
 // Gráficos e notícias carregam sob demanda quando o painel B3 fica visível.
@@ -983,6 +984,7 @@ export const B3Panel = () => {
             <p className="text-xs text-muted-foreground">Saída automática: quando um alerta novo do TradingView grava um preço (tick) depois da abertura, a simulação fecha ao tocar o stop ou o alvo. É o preço do alerta, não cotação ao vivo.</p>
           </section>
         )}
+        <B3RealOrders capital={capital} />
         <p className="text-xs text-muted-foreground">“Simular entrada” abre a confirmação com entrada, stop, alvo e risco. A simulação fica salva na sua conta (com cópia local) e não envia ordem à corretora.</p>
         <p className="text-xs text-muted-foreground">Avisos: com o bipe e o sino (notificações do navegador) ativados, um sinal novo utilizável e o encerramento de uma simulação (stop, alvo ou manual) avisam quando a aba está em segundo plano. O painel também avisa e oferece “Testar reconexão” quando o bridge do Profit Pro fica mais de 2 min sem atualizar. Com o app fechado não há envio pelo navegador; isso exigiria um serviço de push ou os alertas do próprio bridge (Telegram/webhook).</p>
         {isLoading && <p className="text-sm text-muted-foreground">Carregando sinais…</p>}

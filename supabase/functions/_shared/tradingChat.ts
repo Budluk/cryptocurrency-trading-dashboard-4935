@@ -114,16 +114,19 @@ export async function verifyConfirmationToken(
 }
 
 // ---- B3 (WIN/WDO): leitura e recusa explícita de ordem real ----------------
-// O chat nunca envia ordem real para a B3: a integração automática exigiria
-// ProfitDLL/licença da Nelogica e a regra do projeto é B3 somente leitura,
-// sinais e simulação paper. Qualquer execute_* com símbolo B3 é recusado antes
-// de tocar na Bybit ou gerar pedido de confirmação.
+// O chat nunca envia ordem real para a B3. A regra do projeto continua: o chat
+// lê cotações/candles/sinais e simula paper. Ordens reais só saem do painel
+// "Ordens reais" da aba B3 (ProfitDLL via bridge local com opt-in e roteamento
+// ativo, ou fluxo assistido manual no Profit Pro), nunca por ferramenta do chat
+// e nunca com senha/chave digitada na conversa. Qualquer execute_* com símbolo
+// B3 é recusado antes de tocar na Bybit ou gerar pedido de confirmação.
 export const B3_REFUSAL =
-  'RECUSADO: ordens reais da B3 (WIN/WDO) não estão habilitadas neste chat. ' +
-  'Nenhuma ordem foi enviada. O chat consulta cotações/candles do Profit Pro, sinais e notícias, ' +
-  'simula entradas sobre candles reais (simulate_b3_entries) e registra simulação paper com confirmação ' +
-  '(open_b3_paper_trade) — nunca ordem real. ' +
-  'Ordem real automática exigiria ProfitDLL/licença da Nelogica; por enquanto o envio precisa ser manual no Profit Pro.';
+  'RECUSADO: o chat não envia ordens reais da B3 (WIN/WDO). Nenhuma ordem foi enviada. ' +
+  'O chat consulta cotações/candles do Profit Pro, sinais e notícias, simula entradas sobre candles reais ' +
+  '(simulate_b3_entries) e registra simulação paper com confirmação (open_b3_paper_trade) — nunca ordem real. ' +
+  'Para ordem real use o painel "Ordens reais (WIN/WDO)" na aba B3 do app: fluxo assistido manual (você envia no Profit Pro e registra aqui) ' +
+  'ou ProfitDLL pelo bridge local, desligado por padrão e só habilitado com B3_REAL_TRADING=true, ProfitDLL/licença da Nelogica e roteamento ativo. ' +
+  'Nunca informe senha, chave ou senha de roteamento no chat: elas ficam somente no bridge.env local.';
 
 export function isB3LikeSymbol(symbol: unknown): boolean {
   if (typeof symbol !== 'string') return false;

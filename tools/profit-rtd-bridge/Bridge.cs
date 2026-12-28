@@ -588,6 +588,8 @@ namespace ProfitRtdBridge
         readonly Dictionary<string, string> cfg;
         readonly string supabaseUrl;
         readonly string serviceKey;
+        readonly SupabaseRest rest;
+        readonly RealOrderEngine realOrders;
         readonly int pollMs;
         readonly bool noUpload;
         readonly bool forceCandles;
@@ -609,14 +611,30 @@ namespace ProfitRtdBridge
             Alerter.Configure(cfg);
             supabaseUrl = Cfg.Get(cfg, "SUPABASE_URL", "").TrimEnd('/');
             serviceKey = Cfg.Get(cfg, "SUPABASE_SERVICE_ROLE_KEY", "");
+            rest = new SupabaseRest(supabaseUrl, serviceKey);
             this.pollMs = pollMs;
             noUpload = flags.Contains("--no-upload");
+            realOrders = new RealOrderEngine(cfg, noUpload ? null : rest);
             forceCandles = Cfg.Flag(flags, cfg, "--force-candles", "B3_FORCE_CANDLES");
             noCandles = Cfg.Flag(flags, cfg, "--no-candles", "B3_NO_CANDLES");
             printEveryPoll = Cfg.Flag(flags, cfg, "--print", "B3_PRINT");
         }
 
         public void Run(bool once)
+        {
+            try
+            {
+                // --once e diagnostico/snapshot: nao inicia o engine de ordens reais.
+                if (!once) realOrders.Start();
+                RunLoop(once);
+            }
+            finally
+            {
+                if (!once) realOrders.Dispose();
+            }
+        }
+
+        void RunLoop(bool once)
         {
             if (!noUpload && (supabaseUrl.Length == 0 || serviceKey.Length == 0))
             {
@@ -648,11 +666,16 @@ namespace ProfitRtdBridge
                     ProcessSnapshot(session, symbols, true);
                     CheckHealth(DateTime.UtcNow);
                     if (once) return;
+                    try { realOrders.Tick(); }
+                    catch (Exception ordEx) { Log.Write("Engine de ordens reais: " + ordEx.Message); }
 
                     while (true)
                     {
                         Thread.Sleep(pollMs);
                         DateTime now = DateTime.UtcNow;
+                        // Ordens reais (se B3_REAL_TRADING=true): heartbeat/fila; sem a flag e no-op.
+                        try { realOrders.Tick(); }
+                        catch (Exception ordEx) { Log.Write("Engine de ordens reais: " + ordEx.Message); }
                         // Rede de seguranca: se o RefreshData nao entregar atualizacoes,
                         // reconecta a cada 5 min para pegar um snapshot novo do ConnectData.
                         if ((now - sessionOpenedUtc).TotalMinutes >= 5) break;
@@ -683,6 +706,8 @@ namespace ProfitRtdBridge
                     if (once) throw;
                     // RTD caiu: o relogio de coticacoes validas continua correndo e o alerta dispara.
                     CheckHealth(DateTime.UtcNow);
+                    try { realOrders.Tick(); }
+                    catch (Exception ordEx) { Log.Write("Engine de ordens reais: " + ordEx.Message); }
                     if (!printedUnavailable || ex.Message.IndexOf("RTD", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
                         Log.Write("RTD indisponivel: " + ex.Message + " | nova tentativa em 5s");
@@ -1039,44 +1064,7 @@ namespace ProfitRtdBridge
 
         string Http(string method, string pathAndQuery, string jsonBody, string prefer)
         {
-            var request = (HttpWebRequest)WebRequest.Create(supabaseUrl + pathAndQuery);
-            request.Method = method;
-            request.Timeout = 15000;
-            request.ReadWriteTimeout = 15000;
-            request.KeepAlive = false;
-            request.Headers["apikey"] = serviceKey;
-            request.Headers["Authorization"] = "Bearer " + serviceKey;
-            if (!string.IsNullOrEmpty(prefer)) request.Headers["Prefer"] = prefer;
-            if (jsonBody != null)
-            {
-                request.ContentType = "application/json; charset=utf-8";
-                byte[] bytes = Encoding.UTF8.GetBytes(jsonBody);
-                request.ContentLength = bytes.Length;
-                using (Stream stream = request.GetRequestStream()) stream.Write(bytes, 0, bytes.Length);
-            }
-            try
-            {
-                using (var response = (HttpWebResponse)request.GetResponse())
-                using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
-                {
-                    return reader.ReadToEnd();
-                }
-            }
-            catch (WebException ex)
-            {
-                string detail = ex.Message;
-                var response = ex.Response as HttpWebResponse;
-                if (response != null)
-                {
-                    try
-                    {
-                        using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
-                            detail = (int)response.StatusCode + " " + reader.ReadToEnd();
-                    }
-                    catch { }
-                }
-                throw new Exception(method + " " + pathAndQuery + " -> " + detail);
-            }
+            return rest.Send(method, pathAndQuery, jsonBody, prefer);
         }
     }
 
@@ -1084,15 +1072,21 @@ namespace ProfitRtdBridge
     {
         const string Usage =
             "Uso: bridge.exe [--once] [--no-upload] [--print] [--force-candles] [--no-candles] [--interval=ms] [--quiet] [--test-alert]\n" +
-            "  --once            le o snapshot do RTD, imprime e encerra (teste rápido)\n" +
-            "  --no-upload       nao grava no Supabase (somente leitura do Profit)\n" +
+            "                 [--real-status] [--check-real]\n" +
+            "  --once            le o snapshot do RTD, imprime e encerra (teste rapido)\n" +
+            "  --no-upload       nao grava no Supabase e nao processa ordens (somente leitura do Profit)\n" +
             "  --print           imprime a cada leitura (diagnostico)\n" +
             "  --force-candles   permite gerar candle fora do pregao (teste; nao use em producao)\n" +
             "  --interval=ms     intervalo de leitura (padrao: B3_POLL_MS ou 1500)\n" +
             "  --test-alert      envia um alerta de teste ao Telegram/webhook configurado e encerra\n" +
+            "  --real-status     mostra flag/credenciais (presente/ausente) e se a ProfitDLL.dll existe; nao conecta nem envia\n" +
+            "  --check-real      testa a carga da ProfitDLL e (se B3_REAL_TRADING=true e credenciais completas) o login/roteamento; NUNCA envia ordem\n" +
             "Config: %USERPROFILE%\\.config\\profit-b3-bridge\\bridge.env (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY).\n" +
             "Alertas opcionais: B3_ALERT_TELEGRAM_BOT_TOKEN + B3_ALERT_TELEGRAM_CHAT_ID, B3_ALERT_WEBHOOK_URL,\n" +
-            "B3_STALE_ALERT_MINUTES (padrao 2) e B3_ALERT_COOLDOWN_MINUTES (padrao 15).\n";
+            "B3_STALE_ALERT_MINUTES (padrao 2) e B3_ALERT_COOLDOWN_MINUTES (padrao 15).\n" +
+            "Ordens reais B3 (opcionais, desligadas por padrao): B3_REAL_TRADING=true e, no bridge.env,\n" +
+            "B3_PROFIT_DLL_KEY, B3_PROFIT_USER, B3_PROFIT_PASSWORD, B3_PROFIT_ROUTING_PASSWORD, B3_PROFIT_ACCOUNT,\n" +
+            "B3_PROFIT_BROKER_ID e (opcional) B3_PROFIT_DLL_PATH. Senhas/chaves nunca sao exibidas.\n";
 
         public static int Main(string[] args)
         {
@@ -1123,6 +1117,10 @@ namespace ProfitRtdBridge
                 }
                 Log.Init(flags.Contains("--quiet"));
                 Alerter.Configure(cfg);
+                if (flags.Contains("--real-status") || flags.Contains("--check-real"))
+                {
+                    return RealOrderEngine.RunCheck(cfg, flags.Contains("--check-real") ? "--check-real" : "--real-status");
+                }
                 if (flags.Contains("--test-alert"))
                 {
                     if (!Alerter.Configured)

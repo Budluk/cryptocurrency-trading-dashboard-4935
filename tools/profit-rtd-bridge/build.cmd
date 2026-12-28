@@ -7,7 +7,7 @@ if not exist "%CSC%" (
   exit /b 1
 )
 if not exist "%~dp0bin" mkdir "%~dp0bin"
-"%CSC%" /nologo /target:exe /out:"%~dp0bin\bridge.exe" /r:System.Web.Extensions.dll /r:System.Core.dll "%~dp0Bridge.cs"
+"%CSC%" /nologo /target:exe /out:"%~dp0bin\bridge.exe" /r:System.Web.Extensions.dll /r:System.Core.dll "%~dp0Bridge.cs" "%~dp0ProfitDll.cs"
 if errorlevel 1 (
   echo Falha ao compilar o bridge.
   exit /b 1

@@ -9,9 +9,17 @@ via RTD/DDE e grava no Supabase:
   pelo próprio bridge.
 
 O painel B3 lê essas tabelas para mostrar cotação e gráfico de candles reais.
-**O bridge não envia ordens, não acessa sua conta e não lê nenhuma credencial
-da corretora.** Ele apenas lê dados públicos de mercado que o Profit Pro já
-exibe e que você autorizou a exportar por RTD.
+Por padrão **o bridge não envia ordens, não acessa sua conta e não lê nenhuma
+credencial da corretora** — ele apenas lê dados públicos de mercado que o Profit
+Pro já exibe e que você autorizou a exportar por RTD.
+
+> **Ordens reais (opcional, desligado por padrão):** a partir de 27/12/2026 o
+> bridge também pode enviar/cancelar a ordem de entrada criada e confirmada no
+> painel B3 **somente** se `B3_REAL_TRADING=true` no `bridge.env` e houver
+> `ProfitDLL64.dll` licenciada pela Nelogica com roteamento, login e corretora
+> conectados. Sem a flag, ele apenas grava `real_trading_enabled=false` em
+> `b3_bridge_status` e segue somente leitura. Detalhes completos, riscos e
+> travas: `docs/b3-real-orders.md`. O chat do app nunca envia ordem real.
 
 ## Pré-requisitos
 
@@ -44,8 +52,13 @@ Regras de segurança:
 
 - A chave `service_role` **nunca** deve ir para o repositório, para o `.env` do
   app, para o navegador ou para o chat.
-- O bridge grava somente em `b3_quotes` e `b3_candles_1m`; a leitura no app é
-  restrita a administradores autenticados (RLS).
+- Sem `B3_REAL_TRADING=true`, o bridge grava somente em `b3_quotes`,
+  `b3_candles_1m` e no heartbeat `b3_bridge_status` (sem segredos); a leitura no
+  app é restrita a administradores autenticados (RLS).
+- Com `B3_REAL_TRADING=true`, o bridge também lê a fila `b3_real_orders` e grava
+  status/`local_order_id`; chave, usuário, senha de login e senha de roteamento
+  ficam **apenas** neste `bridge.env` local e nunca são logados nem enviados ao
+  banco. Senha de roteamento ≠ senha de login.
 - Variáveis de ambiente `SUPABASE_*` e `B3_*` também são aceitas e têm
   precedência sobre o arquivo.
 
@@ -68,6 +81,9 @@ Opções úteis:
 | `run.cmd --force-candles` | **Só para teste fora do pregão**; gera candles artificiais. |
 | `run.cmd --no-candles` | Não grava candles (somente cotações). |
 | `run.cmd --test-alert` | Envia um alerta de teste ao Telegram/webhook configurado e encerra (não lê o RTD). |
+| `run.cmd --real-status` | Mostra se `B3_REAL_TRADING` está ligado, quais credenciais ProfitDLL estão presentes (sem exibir valores) e se a DLL existe; não conecta nem envia. |
+| `run.cmd --check-real` | Carrega a ProfitDLL e, com a flag e as credenciais completas, testa login/roteamento por até 10 s; **nunca envia ordem**. |
+| `run.cmd --once` | Snapshot de leitura; **não** inicia o engine de ordens reais. |
 
 Comportamento:
 
@@ -140,13 +156,35 @@ o gráfico de candles (com opção de voltar ao TradingView).
 - Nada aparece no gráfico com o mercado fechado: esperado; o histórico começa
   a ser formado no próximo pregão com o bridge rodando.
 
+## Ordens reais (opcional, desligado por padrão)
+
+O engine de ordens reais (`ProfitDll.cs`) fica **inativo** até você definir
+`B3_REAL_TRADING=true` e as credenciais no `bridge.env` (veja
+`bridge.env.example` e `docs/b3-real-orders.md`). Ele:
+
+- grava o heartbeat em `b3_bridge_status` (sem segredos) mesmo desligado;
+- com a flag ligada, carrega `ProfitDLL64.dll`/`ProfitDLL.dll` (de `bin\`, do
+  `PATH` ou de `B3_PROFIT_DLL_PATH`), faz login/roteamento e reivindica ordens
+  `pending_send` criadas e confirmadas no painel B3 do app;
+- revalida no bridge as travas (1 contrato, contrato do ativo, stop ≤ 0,5%,
+  risco ≤ 0,5% do capital, pregão aberto, `confirmed_by_user`) antes de chamar
+  `SendOrder`; envia cancelamentos via `SendCancelOrderV2`;
+- **não** envia stop automático nem zeragem de posição: após executada, a
+  posição é gerida manualmente no Profit Pro;
+- não inicia em `--once`, `--no-upload`, `--real-status` ou `--check-real`.
+
+Se a DLL não existir ou não tiver licença/roteamento ativo, o bridge continua
+lendo RTD normalmente e informa o motivo em `b3_bridge_status`; o fluxo
+assistido manual (app monta o ticket, você envia no Profit Pro e registra no
+app) funciona sem a DLL.
+
 ## Limitações (importante)
 
-- O bridge é **somente leitura de mercado**. Ordens reais não são enviadas por
-  ele nem pelo app: para roteamento automático pelo Profit Pro é necessária a
-  ProfitDLL (licença Nelogica "DLL Feed" + roteamento), que não está instalada.
-  O painel B3 continua em sinais + simulação paper até você decidir contratar
-  essa licença ou operar manualmente na boleta do Profit Pro.
+- Por padrão o bridge é **somente leitura de mercado**. O envio automático exige
+  ProfitDLL licenciada pela Nelogica com roteamento, Profit Pro logado e senha
+  de roteamento validada; sem isso, opere pelo fluxo assistido manual. O app e o
+  chat nunca enviam ordens reais por conta própria, e não há garantia de lucro
+  nem de "não levar loss": teste antes no simulador do Profit Pro.
 - O RTD do Profit Pro pode ter pequenos atrasos/limites; os candles refletem as
   leituras do bridge, não o tick a tick da B3.
 - Este bridge não substitui os alertas do TradingView: `b3_ticks` continua

@@ -380,6 +380,17 @@ Detalhes de `verify_jwt` (importante para os testes):
 4. Conferir no painel **Observabilidade → Saúde das funções**: `ai-market-analysis`, `bybit-trading` e `tradingview-webhook` (aba **Webhook B3** mostra gravado/ignorado/rejeitado/erro e "migration pendente" se a tabela faltar).
 5. Web Push: abrir o app publicado por HTTPS com sessão admin, clicar no ícone de celular no cabeçalho do painel B3 e aceitar notificações; confirmar uma linha em `push_subscriptions` (só o próprio usuário lê via RLS; `anon` não acessa). Sem `VITE_VAPID_PUBLIC_KEY` o botão apenas explica que está indisponível. O aviso cobre **sinais B3 gravados pelo webhook**; stops/saídas do paper seguem avaliados no navegador e não disparam push com o app fechado.
 
+### 3c. Ordens reais B3 (27/12/2026) — migration + deploy do chat
+
+> Nada foi aplicado/publicado pelo agente. A trilha assistido manual não precisa de ProfitDLL; a trilha ProfitDLL só funciona com `B3_REAL_TRADING=true` no `bridge.env` local + `ProfitDLL64.dll` licenciada com roteamento + Profit Pro logado.
+
+1. Aplicar no **SQL Editor** a migration `supabase/migrations/20261227130000_b3_real_orders.sql` (aditiva/idempotente): tabelas `b3_bridge_status` / `b3_real_orders` (RLS admin-read/service_role) e RPCs `b3_create_real_order`, `b3_cancel_real_order`, `b3_register_manual_fill`, `b3_close_real_order`. Sem ela a seção "Ordens reais (WIN/WDO)" mostra erro amigável e o restante do painel B3 segue funcionando.
+2. Redeployar `bybit-trading` (texto do `B3_REFUSAL` e do prompt em `_shared/tradingChat.ts`/`_shared/autonomousPrompt.ts` passou a apontar o painel "Ordens reais (WIN/WDO)" e proíbe pedir senha/chave/senha de roteamento no chat):
+   `npx supabase functions deploy bybit-trading --remote=uohdpxkfgxmtlosnmspf --use-api --yes`
+   e confirmar a sonda anônima 401 antes de considerar publicado.
+3. Validar no app publicado (admin): a seção "Ordens reais (WIN/WDO)" aparece na aba B3 com "Bridge sem status" (sem bridge rodando), a trilha ProfitDLL fica indisponível e o fluxo manual só habilita "Revisar ticket manual" quando contrato vigente/pregão/tick/stop/risco passarem. Não enviar ordem real.
+4. (Opcional) Bridge local: `cd tools\profit-rtd-bridge && build.cmd`, depois `run.cmd --real-status` e `run.cmd --check-real` (não enviam ordem e não mostram segredos). Guia completo em `docs/b3-real-orders.md`; `bridge.env.example` lista as variáveis.
+
 A pasta `supabase/functions/_shared/` **não é deployada à parte** — é empacotada junto em cada função.
 Se você mexeu em qualquer outra função (`ml-adaptive-learning`, `ai-comprehensive-analysis`, `market-intelligence`, `sentiment-analysis`, `ai-trading-intelligence`, `order-flow-analysis`, `portfolio-rebalancer`, `ml-auto-corrector`), redesploye também.
 

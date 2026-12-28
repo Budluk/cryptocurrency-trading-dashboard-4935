@@ -917,6 +917,143 @@ export type Database = {
         }
         Relationships: []
       }
+      b3_bridge_status: {
+        Row: {
+          accounts: Json
+          broker_connected: boolean
+          dll_connected: boolean
+          dll_loaded: boolean
+          id: number
+          market_connected: boolean
+          message: string | null
+          real_trading_enabled: boolean
+          routing_activated: boolean
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          accounts?: Json
+          broker_connected?: boolean
+          dll_connected?: boolean
+          dll_loaded?: boolean
+          id?: number
+          market_connected?: boolean
+          message?: string | null
+          real_trading_enabled?: boolean
+          routing_activated?: boolean
+          updated_at?: string
+        }
+        Update: {
+          accounts?: Json
+          broker_connected?: boolean
+          dll_connected?: boolean
+          dll_loaded?: boolean
+          id?: number
+          market_connected?: boolean
+          message?: string | null
+          real_trading_enabled?: boolean
+          routing_activated?: boolean
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      b3_real_orders: {
+        Row: {
+          asset: string
+          avg_fill_price: number | null
+          broker_message: string | null
+          capital_brl: number | null
+          cl_order_id: string | null
+          closed_at: string | null
+          confirmed_by_user: boolean
+          contracts: number
+          created_at: string
+          entry_price: number
+          exit_at: string | null
+          exit_price: number | null
+          filled_at: string | null
+          filled_quantity: number
+          id: string
+          local_order_id: number | null
+          mode: string
+          order_type: string
+          result_brl: number | null
+          risk_brl: number | null
+          sent_at: string | null
+          side: string
+          signal_id: string | null
+          status: string
+          stop_loss: number
+          symbol: string
+          take_profit: number | null
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          asset: string
+          avg_fill_price?: number | null
+          broker_message?: string | null
+          capital_brl?: number | null
+          cl_order_id?: string | null
+          closed_at?: string | null
+          confirmed_by_user?: boolean
+          contracts?: number
+          created_at?: string
+          entry_price: number
+          exit_at?: string | null
+          exit_price?: number | null
+          filled_at?: string | null
+          filled_quantity?: number
+          id?: string
+          local_order_id?: number | null
+          mode: string
+          order_type?: string
+          result_brl?: number | null
+          risk_brl?: number | null
+          sent_at?: string | null
+          side: string
+          signal_id?: string | null
+          status: string
+          stop_loss: number
+          symbol: string
+          take_profit?: number | null
+          updated_at?: string
+          user_id?: string
+        }
+        Update: {
+          asset?: string
+          avg_fill_price?: number | null
+          broker_message?: string | null
+          capital_brl?: number | null
+          cl_order_id?: string | null
+          closed_at?: string | null
+          confirmed_by_user?: boolean
+          contracts?: number
+          created_at?: string
+          entry_price?: number
+          exit_at?: string | null
+          exit_price?: number | null
+          filled_at?: string | null
+          filled_quantity?: number
+          id?: string
+          local_order_id?: number | null
+          mode?: string
+          order_type?: string
+          result_brl?: number | null
+          risk_brl?: number | null
+          sent_at?: string | null
+          side?: string
+          signal_id?: string | null
+          status?: string
+          stop_loss?: number
+          symbol?: string
+          take_profit?: number | null
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       b3_quotes: {
         Row: {
           ask: number | null
@@ -4769,9 +4906,36 @@ export type Database = {
       }
     }
     Functions: {
+      b3_cancel_real_order: {
+        Args: { p_order_id: string }
+        Returns: Json
+      }
       b3_claim_signal: {
         Args: { p_signal_id: string }
         Returns: boolean
+      }
+      b3_close_real_order: {
+        Args: { p_exit_price: number; p_order_id: string }
+        Returns: Json
+      }
+      b3_create_real_order: {
+        Args: {
+          p_asset: string
+          p_capital: number
+          p_entry_price: number
+          p_mode: string
+          p_order_type: string
+          p_side: string
+          p_signal_id?: string
+          p_stop_loss: number
+          p_symbol: string
+          p_take_profit: number
+        }
+        Returns: Json
+      }
+      b3_register_manual_fill: {
+        Args: { p_fill_price: number; p_order_id: string }
+        Returns: Json
       }
       calculate_trading_performance: {
         Args: { end_date: string; start_date: string; user_uuid: string }
