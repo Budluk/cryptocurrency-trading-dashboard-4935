@@ -258,6 +258,36 @@ export function mapB3BridgeStatusRow(row: B3BridgeStatusRow | null | undefined):
   };
 }
 
+/** Texto amigável quando a migration das ordens reais ainda não foi aplicada no Supabase. */
+export const B3_REAL_MIGRATION_PENDING_MESSAGE =
+  'As ordens reais ainda não estão ativas no servidor: falta aplicar a migration 20261227130000_b3_real_orders.sql no SQL Editor do Supabase. Cotações, gráficos e paper continuam funcionando normalmente.';
+
+const B3_REAL_RELATION_RE = /\bb3_(?:real_orders|bridge_status|create_real_order|cancel_real_order|register_manual_fill|close_real_order)\b/i;
+const MISSING_RELATION_RE = /does not exist|could not find|schema cache|not found|unknown (?:table|function)|404/i;
+
+/**
+ * Reconhece o erro do PostgREST/Supabase quando a migration das ordens reais
+ * (tabelas b3_real_orders / b3_bridge_status ou RPCs b3_*_real_order) ainda
+ * não foi aplicada. Outras tabelas ausentes (ex.: candles) não entram aqui.
+ */
+export function isB3RealOrdersUnavailable(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as {
+    code?: unknown; message?: unknown; details?: unknown; hint?: unknown;
+    status?: unknown; statusCode?: unknown;
+  };
+  const code = typeof e.code === 'string' ? e.code : '';
+  const text = [e.message, e.details, e.hint]
+    .filter((value): value is string => typeof value === 'string')
+    .join(' ');
+  const missingCode = code === '42P01' || code === 'PGRST205' || code === 'PGRST202';
+  const status = Number(e.status ?? e.statusCode ?? (code === '404' ? 404 : 0));
+  if (status === 404) return true;
+  if (!text.trim()) return missingCode;
+  if (!B3_REAL_RELATION_RE.test(text)) return false;
+  return missingCode || MISSING_RELATION_RE.test(text);
+}
+
 export type B3BridgeFreshness = 'fresh' | 'stale' | 'missing';
 
 export function b3BridgeFreshness(updatedAt: string | null, now = new Date()): B3BridgeFreshness {

@@ -1,6 +1,7 @@
 import { supabase } from '@/integrations/supabase/client';
 import {
-  EMPTY_B3_BRIDGE_STATUS, mapB3BridgeStatusRow, mapB3RealOrderRow,
+  B3_REAL_MIGRATION_PENDING_MESSAGE, EMPTY_B3_BRIDGE_STATUS, isB3RealOrdersUnavailable,
+  mapB3BridgeStatusRow, mapB3RealOrderRow,
   type B3BridgeStatus, type B3BridgeStatusRow, type B3RealOrder, type B3RealOrderDraft, type B3RealOrderRow,
 } from './b3RealOrders';
 
@@ -88,6 +89,7 @@ export async function closeB3RealOrder(orderId: string, exitPrice: number): Prom
 }
 
 const asMessage = (error: unknown): string => {
+  if (isB3RealOrdersUnavailable(error)) return B3_REAL_MIGRATION_PENDING_MESSAGE;
   if (error && typeof error === 'object' && 'message' in error) {
     const message = String((error as { message?: unknown }).message ?? '').trim();
     if (message) return message.slice(0, 300);

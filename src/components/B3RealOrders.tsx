@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -9,9 +10,12 @@ import { Input } from '@/components/ui/input';
 import { useToast } from '@/hooks/use-toast';
 import { B3_ASSETS, activeContract, type B3Asset } from '@/lib/b3Contracts';
 import {
+  fetchB3Quotes, formatB3Price, formatB3Variation, quoteFreshnessLabel,
+} from '@/lib/b3MarketData';
+import {
   B3_ACTIVE_STATUSES, B3_REAL_MODE_LABELS, B3_REAL_STATUS_LABELS, EMPTY_B3_BRIDGE_STATUS,
   b3BridgeReadiness, b3ManualTicket, b3RealOrderGate, b3RealOrderResult, b3RealSessionHint,
-  b3RealOrderSideLabel,
+  b3RealOrderSideLabel, isB3RealOrdersUnavailable,
   type B3BridgeStatus, type B3RealOrder, type B3RealOrderDraft, type B3RealOrderMode,
   type B3RealOrderStatus,
 } from '@/lib/b3RealOrders';
@@ -98,7 +102,10 @@ export function B3RealOrders({ capital }: Props) {
   const [orders, setOrders] = useState<B3RealOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [migrationMissing, setMigrationMissing] = useState(false);
   const [bridgeBusy, setBridgeBusy] = useState(false);
+  const migrationMissingRef = useRef(false);
+  const lastOrdersCheckRef = useRef(0);
 
   const [mode, setMode] = useState<B3RealOrderMode>('manual');
   const [asset, setAsset] = useState<B3Asset>('WIN');
@@ -136,10 +143,17 @@ export function B3RealOrders({ capital }: Props) {
   }, []);
 
   const refreshOrders = useCallback(async () => {
+    lastOrdersCheckRef.current = Date.now();
     try {
-      setOrders(await listB3RealOrders());
+      const rows = await listB3RealOrders();
+      migrationMissingRef.current = false;
+      setMigrationMissing(false);
+      setOrders(rows);
       setLoadError(null);
     } catch (error) {
+      const missing = isB3RealOrdersUnavailable(error);
+      migrationMissingRef.current = missing;
+      setMigrationMissing(missing);
       setLoadError(b3RealOrderErrorMessage(error));
     } finally {
       setLoading(false);
@@ -152,10 +166,21 @@ export function B3RealOrders({ capital }: Props) {
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void refreshBridge();
+      // Sem a migration das ordens reais, não insiste a cada 20 s (evita 404 em série).
+      if (migrationMissingRef.current && Date.now() - lastOrdersCheckRef.current < 5 * 60_000) return;
       void refreshOrders();
     }, 20_000);
     return () => window.clearInterval(timer);
   }, [refreshBridge, refreshOrders]);
+
+  // Cotação ao vivo do contrato selecionado (mesma query dos gráficos: cache compartilhado).
+  const quotesQuery = useQuery({
+    queryKey: ['b3-profit-quotes'],
+    queryFn: fetchB3Quotes,
+    staleTime: 4_000,
+    refetchInterval: 10_000,
+    retry: 1,
+  });
 
   useEffect(() => {
     // Troca de ativo: o contrato vigente muda; limpa preços para evitar tick inválido.
@@ -166,6 +191,18 @@ export function B3RealOrders({ capital }: Props) {
 
   const readiness = useMemo(() => b3BridgeReadiness(bridge, now), [bridge, now]);
   const dllAvailable = readiness.ready;
+
+  const liveQuote = useMemo(
+    () => (contract ? (quotesQuery.data ?? []).find((quote) => quote.symbol === contract) : undefined),
+    [contract, quotesQuery.data],
+  );
+  const liveFreshness = liveQuote ? quoteFreshnessLabel(liveQuote.updatedAt, now.getTime()) : null;
+  const liveBridgeActive = liveFreshness === 'bridge ativo';
+  const useLivePrice = () => {
+    if (!liveQuote) return;
+    setEntryRaw(String(liveQuote.price));
+    setFormError(null);
+  };
 
   useEffect(() => {
     if (mode === 'profitdll' && !dllAvailable) {
@@ -376,6 +413,52 @@ export function B3RealOrders({ capital }: Props) {
           <span className="text-xs text-muted-foreground">{b3RealSessionHint(now)}</span>
         </div>
 
+        <div
+          aria-label="Mercado ao vivo do contrato selecionado"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-secondary/30 px-3 py-2 text-xs"
+        >
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <span className="font-medium text-muted-foreground">Mercado ao vivo · {contract ?? '—'}</span>
+            {liveQuote ? (
+              <>
+                <span className="text-sm font-semibold tabular-nums text-foreground">{formatB3Price(liveQuote.price)}</span>
+                <span
+                  className={`tabular-nums ${
+                    (liveQuote.variationPct ?? 0) > 0
+                      ? 'text-success'
+                      : (liveQuote.variationPct ?? 0) < 0
+                        ? 'text-destructive'
+                        : 'text-muted-foreground'
+                  }`}
+                >
+                  {formatB3Variation(liveQuote.variationPct)}
+                </span>
+                {liveQuote.bid != null && liveQuote.ask != null && (
+                  <span className="tabular-nums text-muted-foreground">
+                    Compra {formatB3Price(liveQuote.bid)} · Venda {formatB3Price(liveQuote.ask)}
+                  </span>
+                )}
+                <span className={`inline-flex items-center gap-1 text-[11px] ${liveBridgeActive ? 'text-muted-foreground' : 'text-warning'}`}>
+                  <span
+                    aria-hidden="true"
+                    className={`h-1.5 w-1.5 rounded-full ${liveBridgeActive ? 'animate-pulse bg-success' : 'bg-warning'}`}
+                  />
+                  Profit Pro RTD · {liveFreshness}
+                </span>
+              </>
+            ) : (
+              <span className="text-muted-foreground">
+                {quotesQuery.isLoading ? 'Carregando cotação do bridge…' : 'Sem cotação ao vivo do bridge para este contrato.'}
+              </span>
+            )}
+          </div>
+          {liveQuote && (
+            <Button type="button" variant="outline" size="sm" className="h-7" onClick={useLivePrice}>
+              Usar preço atual
+            </Button>
+          )}
+        </div>
+
         {activeOrder && (
           <p className="rounded-md border border-warning/50 p-2 text-xs text-warning">
             Já existe uma ordem real aberta ({activeOrder.symbol} · {B3_REAL_STATUS_LABELS[activeOrder.status]}). Encerre ou cancele antes de abrir outra — 1 contrato por vez.
@@ -470,7 +553,7 @@ export function B3RealOrders({ capital }: Props) {
           <div><dt className="text-muted-foreground">Alvo em reais</dt><dd>{gate?.allowed && gate.rewardBrl != null ? brl(gate.rewardBrl) : simulated != null ? `${brl(simulated)} bruto` : '—'}</dd></div>
         </dl>
         <p className="text-[11px] text-muted-foreground">
-          Capital considerado: {brl(capital)} (0,5% = {brl(capital * 0.005)} de risco máximo). Preço do WING27/WDOF27 é o do contrato vigente; confira o preço atual no Profit Pro antes de confirmar. 1 contrato por ordem, sem martingale.
+          Capital considerado: {brl(capital)} (0,5% = {brl(capital * 0.005)} de risco máximo). O preço ao vivo acima vem do bridge local (Profit Pro RTD) e pode atrasar; confira o preço atual no Profit Pro antes de confirmar. 1 contrato por ordem, sem martingale.
         </p>
         {(formError || (gate && !gate.allowed && draft)) && (
           <p role="alert" className="text-xs text-destructive">{formError ?? (gate && !gate.allowed ? gate.reason : '')}</p>
@@ -498,11 +581,23 @@ export function B3RealOrders({ capital }: Props) {
           <h4 className="text-sm font-semibold">Suas ordens reais</h4>
           <span className="text-xs text-muted-foreground">{orders.length} registro{orders.length === 1 ? '' : 's'}</span>
         </div>
-        {loadError && <p role="alert" className="text-xs text-destructive">Não foi possível carregar as ordens reais: {loadError}</p>}
+        {loadError && (
+          migrationMissing ? (
+            <p role="status" className="rounded-md border border-warning/40 bg-warning/5 p-2 text-xs text-warning">
+              {loadError}
+            </p>
+          ) : (
+            <p role="alert" className="text-xs text-destructive">Não foi possível carregar as ordens reais: {loadError}</p>
+          )
+        )}
         {loading ? (
           <p className="text-xs text-muted-foreground">Carregando ordens reais…</p>
         ) : orders.length === 0 ? (
-          <p className="text-xs text-muted-foreground">Nenhuma ordem real registrada. O painel acima só cria um registro depois que você revisar e confirmar.</p>
+          <p className="text-xs text-muted-foreground">
+            {migrationMissing
+              ? 'As ordens reais aparecem aqui depois que a migration for aplicada no Supabase (toque em “Atualizar status”).'
+              : 'Nenhuma ordem real registrada. O painel acima só cria um registro depois que você revisar e confirmar.'}
+          </p>
         ) : (
           <ul className="divide-y divide-border text-xs tabular-nums">
             {orders.map((order) => (

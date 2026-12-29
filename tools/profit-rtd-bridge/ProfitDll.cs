@@ -730,6 +730,9 @@ namespace ProfitRtdBridge
         DateTime nextQueuePollUtc = DateTime.MinValue;
         DateTime nextStaleCheckUtc = DateTime.MinValue;
         DateTime nextInitRetryUtc = DateTime.MinValue;
+        DateTime nextStatusRetryUtc = DateTime.MinValue;
+        DateTime nextStatusWarnUtc = DateTime.MinValue;
+        bool statusTableMissing;
         string initError = "";
         bool credentialsComplete;
         List<TConnectorAccountIdentifierOut> accounts = new List<TConnectorAccountIdentifierOut>();
@@ -860,6 +863,7 @@ namespace ProfitRtdBridge
             if (!uploadEnabled) return;
             DateTime now = DateTime.UtcNow;
             if (!force && now < nextHeartbeatUtc) return;
+            if (!force && now < nextStatusRetryUtc) return;
             nextHeartbeatUtc = now.AddSeconds(10);
             try
             {
@@ -885,10 +889,37 @@ namespace ProfitRtdBridge
                 row["message"] = StatusMessage();
                 row["accounts"] = rows;
                 rest.Send("POST", "/rest/v1/b3_bridge_status?on_conflict=id", json.Serialize(row), "resolution=merge-duplicates,return=minimal");
+                nextStatusRetryUtc = DateTime.MinValue;
+                if (statusTableMissing)
+                {
+                    statusTableMissing = false;
+                    Log.Write("b3_bridge_status voltou a responder; heartbeat de ordens reais ativo.");
+                }
             }
             catch (Exception ex)
             {
-                Log.Write("Falha ao gravar b3_bridge_status: " + ex.Message);
+                string msg = ex.Message ?? "";
+                bool missing = msg.IndexOf("-> 404", StringComparison.Ordinal) >= 0
+                    || msg.IndexOf("PGRST205", StringComparison.OrdinalIgnoreCase) >= 0
+                    || msg.IndexOf("42P01", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (missing)
+                {
+                    // Migration 20261227130000_b3_real_orders.sql ainda nao aplicada:
+                    // nao adianta repetir a cada 10 s. Cotacoes e candles seguem normais.
+                    statusTableMissing = true;
+                    nextStatusRetryUtc = now.AddMinutes(5);
+                    if (force || now >= nextStatusWarnUtc)
+                    {
+                        Log.Write("b3_bridge_status indisponivel (migration 20261227130000_b3_real_orders.sql pendente?). " +
+                                  "Heartbeat de ordens reais pausado por 5 min; cotacoes e candles continuam sendo gravados.");
+                        nextStatusWarnUtc = now.AddHours(1);
+                    }
+                }
+                else
+                {
+                    nextStatusRetryUtc = now.AddSeconds(60);
+                    Log.Write("Falha ao gravar b3_bridge_status: " + msg);
+                }
             }
         }
 

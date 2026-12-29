@@ -106,10 +106,17 @@ Comportamento:
   o bridge apenas registra no log e o painel mostra o aviso de bridge atrasado.
 - Logs em `%LOCALAPPDATA%\profit-b3-bridge\bridge.log` (rotação em 2 MB).
 
-Para deixar rodando ao ligar o Windows, crie um atalho para `run.cmd` em
-`shell:startup` (ou uma tarefa no Task Scheduler com "Executar somente quando o
-usuário estiver conectado"). O Profit Pro também precisa estar aberto e com o
+Para deixar rodando ao ligar o Windows, copie/atalhe `start-hidden.vbs` para
+`shell:startup` (ele abre `bin\bridge.exe` oculto, só se ainda não estiver rodando,
+e o bridge tenta conectar ao RTD a cada 5 s até o Profit Pro abrir); alternativamente
+use uma tarefa no Task Scheduler com "Executar somente quando o usuário estiver
+conectado". Rode `build.cmd` antes. O Profit Pro também precisa estar aberto e com o
 RTD ativo.
+
+Se a migration `20261227130000_b3_real_orders.sql` ainda não foi aplicada, o bridge
+loga **uma vez** que `b3_bridge_status` está indisponível e repete o heartbeat de
+ordens reais só a cada 5 min (sem spam no log); cotações e candles continuam sendo
+gravados normalmente e o app mostra o aviso amigável na seção "Ordens reais".
 
 ## Alertas quando o bridge cai (opcional)
 

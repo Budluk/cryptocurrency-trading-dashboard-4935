@@ -128,8 +128,13 @@ calcular o resultado bruto de referência.
   `b3_create_real_order`, `b3_cancel_real_order`, `b3_register_manual_fill`,
   `b3_close_real_order`. O bridge usa `service_role`.
 - Aplicar manualmente no SQL Editor do Supabase (é aditiva/idempotente). Sem ela, a
-  seção de ordens reais mostra erro amigável e o restante do painel B3 continua
-  funcionando.
+  seção de ordens reais mostra erro amigável (reconhecendo `42P01`/`PGRST205`/404 e
+  sem insistir a cada 20 s), o bridge loga uma vez e faz backoff de 5 min no
+  heartbeat de `b3_bridge_status`, e o restante do painel B3 continua funcionando.
+- O formulário "Nova ordem real" mostra a cotação ao vivo do contrato selecionado
+  (mesma consulta `b3_quotes` dos gráficos, atualizada a cada 10 s) e o botão
+  **Usar preço atual** preenche a entrada; a confirmação no Profit Pro continua
+  obrigatória.
 
 ## O que não é possível / não é garantido
 
