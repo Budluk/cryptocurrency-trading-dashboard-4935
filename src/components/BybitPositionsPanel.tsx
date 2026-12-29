@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Activity, TrendingUp, TrendingDown, RefreshCw, XCircle, ChevronDown, ChevronUp } from "lucide-react";
+import { Activity, AlertTriangle, TrendingUp, TrendingDown, RefreshCw, XCircle, ChevronDown, ChevronUp } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { useState, lazy, Suspense } from "react";
@@ -142,6 +142,8 @@ export const BybitPositionsPanel = () => {
   const totalEquity = parseFloat(balanceData?.totalEquity || '0');
   const totalWalletBalance = parseFloat(balanceData?.totalWalletBalance || '0');
   const totalAvailableBalance = parseFloat(balanceData?.totalAvailableBalance || '0');
+  // Sem resposta da Bybit, mostra "—" em vez de um saldo/contagem falsos (US$ 0,00 / 0).
+  const hasBalance = Boolean(balanceData);
 
   const totalPnL = positions?.reduce((sum: number, p: BybitPosition) =>
     sum + parseFloat(p.unrealisedPnl || '0'), 0) || 0;
@@ -248,19 +250,19 @@ export const BybitPositionsPanel = () => {
         <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4 sm:gap-0">
           <div className="sm:pr-5">
             <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Saldo total · USDT</p>
-            <p className="mt-1 font-mono text-2xl font-semibold tracking-tight tabular-nums text-foreground sm:text-[28px] sm:leading-none">${totalEquity.toFixed(2)}</p>
+            <p className="mt-1 font-mono text-2xl font-semibold tracking-tight tabular-nums text-foreground sm:text-[28px] sm:leading-none">{hasBalance ? `$${totalEquity.toFixed(2)}` : '—'}</p>
           </div>
           <div className="border-border/60 sm:border-l sm:px-5">
             <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Disponível</p>
-            <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-success sm:text-xl">${totalAvailableBalance.toFixed(2)}</p>
+            <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-success sm:text-xl">{hasBalance ? `$${totalAvailableBalance.toFixed(2)}` : '—'}</p>
           </div>
           <div className="border-t border-border/50 pt-3 sm:border-l sm:border-t-0 sm:px-5 sm:pt-0">
             <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Carteira</p>
-            <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground sm:text-xl">${totalWalletBalance.toFixed(2)}</p>
+            <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground sm:text-xl">{hasBalance ? `$${totalWalletBalance.toFixed(2)}` : '—'}</p>
           </div>
           <div className="border-t border-border/50 pt-3 sm:border-l sm:border-t-0 sm:px-5 sm:pr-0 sm:pt-0">
             <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Posições abertas</p>
-            <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground sm:text-xl">{positions?.length || 0}</p>
+            <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground sm:text-xl">{positions ? positions.length : '—'}</p>
           </div>
         </div>
       </div>
@@ -309,10 +311,22 @@ export const BybitPositionsPanel = () => {
         </div>
       </div>
 
-      {isLoading ? (
+      {isLoading && !bybitUnstable ? (
         <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border/70 bg-card/30 py-10 text-center">
           <div className="h-9 w-9 animate-spin rounded-full border-2 border-primary/20 border-t-primary" aria-hidden="true"></div>
           <p className="text-sm text-muted-foreground">Carregando posições da Bybit...</p>
+        </div>
+      ) : bybitUnstable && (!positions || positions.length === 0) ? (
+        <div role="status" className="flex flex-col items-center justify-center rounded-xl border border-dashed border-warning/50 bg-warning/5 px-4 py-10 text-center">
+          <span className="mb-3 grid h-10 w-10 place-items-center rounded-xl bg-warning/10 text-warning ring-1 ring-warning/30" aria-hidden="true">
+            <AlertTriangle className="h-5 w-5" />
+          </span>
+          <p className="mb-1 text-base font-semibold text-foreground">
+            Bybit indisponível no momento
+          </p>
+          <p className="max-w-md text-sm text-muted-foreground">
+            Não foi possível atualizar saldo e posições — pode ser instabilidade da Bybit ou credencial inválida no servidor (secrets do Supabase). Os valores ficam como “—” até a Bybit responder; tente novamente em instantes ou peça para o admin conferir as chaves no servidor (nunca envie chaves pelo chat).
+          </p>
         </div>
       ) : !positions || positions.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border/70 bg-card/30 px-4 py-10 text-center">
